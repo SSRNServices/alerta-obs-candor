@@ -10,15 +10,15 @@ It runs with **zero overlap** against the existing Cacti Alerta stack (`alerta-c
 | Docker Network | `alerta-obs-net` | separate network |
 | Postgres Volume | `alerta_obs_pgdata` (DB: `alerta_obs`) | separate database |
 | State Volume | `candor-obs-alerta-state` (`/data/state.json`) | N/A |
-| Web UI Host Port | `127.0.0.1:8086` | `8085` |
-| Prod Subdomain | `obs-alerta.ssrnservices.in` | `alerta.ssrnservices.in` |
+| Web UI Host Port | `127.0.0.1:8089` | `8085` |
+| Prod Subdomain | `alerta-obs.ssrnservices.in` | `alerta.ssrnservices.in` |
 | Notification Plugins | `reject,blackout` (Slack/WhatsApp/Telegram disabled) | production alerts enabled |
 
 ## Stack Architecture (4 Containers)
 
 1. **`alerta-obs-postgres`** (`postgres:16-alpine`) — internal-only PostgreSQL database (`alerta_obs`), persisted in `alerta_obs_pgdata`, healthcheck via `pg_isready`.
 2. **`alerta-obs-api`** (`alerta/alerta-web:latest`) — internal port `8080`, `AUTH_REQUIRED=True`, auto-seeds `ADMIN_USERS`, `ADMIN_PASSWORD`, and `ADMIN_KEY` (`ALERTA_API_KEY`) on first boot. Plugins restricted to `reject,blackout` (`SLACK_WEBHOOK_URL=""`).
-3. **`alerta-obs-ui`** (`nginx:alpine`) — bound to `${ALERTA_BIND_ADDR:-127.0.0.1}:${ALERTA_UI_PORT:-8086}:80` using [nginx/default.conf](nginx/default.conf). Serves `/config.json` as `{"endpoint":"/api"}` so the SPA works with zero CORS or hardcoded `localhost:8080` errors on both `http://localhost:8086` and `https://obs-alerta.ssrnservices.in`.
+3. **`alerta-obs-ui`** (`nginx:alpine`) — bound to `${ALERTA_BIND_ADDR:-127.0.0.1}:${ALERTA_UI_PORT:-8089}:80` using [nginx/default.conf](nginx/default.conf). Serves `/config.json` as `{"endpoint":"/api"}` so the SPA works with zero CORS or hardcoded `localhost:8080` errors on both `http://localhost:8089` and `https://alerta-obs.ssrnservices.in`.
 4. **`candor-obs-alerta-bridge`** (built from `Dockerfile`) — polls Observium CE (`/api/v0/devices`, automatically falling back to authenticated `/devices/format=detail/` when Observium CE returns HTML instead of JSON) over HTTPS and pushes outages, recoveries, and heartbeats directly over `alerta-obs-net` to `http://alerta-obs-api:8080/api`. Also exposes `GET /healthz`, `GET /status`, `POST /sync`, and `POST /webhook/observium` on `127.0.0.1:8095`.
 
 ## Local Access & Login Credentials
@@ -30,8 +30,8 @@ docker compose up -d --build
 docker compose ps
 ```
 
-- **Web UI:** <http://localhost:8086/alerts>
-- **API Config Check:** <http://localhost:8086/api/config>
+- **Web UI:** <http://localhost:8089/alerts>
+- **API Config Check:** <http://localhost:8089/api/config>
 - **Bridge Health:** <http://localhost:8095/healthz>
 - **Admin Login Email:** `admin@ssrnservices.in` (from `ALERTA_ADMIN_USER` in `.env`)
 - **Admin Password:** read `ALERTA_ADMIN_PASSWORD` from your local `.env` file (never committed to git)
@@ -97,7 +97,8 @@ Confirm `.env` keeps:
 
 ```env
 ALERTA_BIND_ADDR=127.0.0.1
-ALERTA_UI_PORT=8086
+ALERTA_UI_PORT=8089
+ALERTA_DOMAIN=alerta-obs.ssrnservices.in
 ALERTA_API_URL=http://alerta-obs-api:8080/api
 ALERTA_PLUGINS=reject,blackout
 OBSERVIUM_URL=https://obs.ssrnservices.in
@@ -111,19 +112,19 @@ docker compose ps
 docker logs -f candor-obs-alerta-bridge
 ```
 
-### 3. Nginx Reverse Proxy + Certbot for `obs-alerta.ssrnservices.in`
+### 3. Nginx Reverse Proxy + Certbot for `alerta-obs.ssrnservices.in`
 
-Create a DNS `A` record pointing `obs-alerta.ssrnservices.in` → your `oracle-vm` public IP, then create `/etc/nginx/sites-available/obs-alerta.ssrnservices.in`:
+Create a DNS `A` record pointing `alerta-obs.ssrnservices.in` → your `oracle-vm` public IP, then create `/etc/nginx/sites-available/alerta-obs.ssrnservices.in`:
 
 ```nginx
 server {
     listen 80;
-    server_name obs-alerta.ssrnservices.in;
+    server_name alerta-obs.ssrnservices.in;
 
     client_max_body_size 10m;
 
     location / {
-        proxy_pass http://127.0.0.1:8086;
+        proxy_pass http://127.0.0.1:8089;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -137,9 +138,9 @@ server {
 Enable the site and issue TLS via Certbot:
 
 ```bash
-sudo ln -s /etc/nginx/sites-available/obs-alerta.ssrnservices.in /etc/nginx/sites-enabled/
+sudo ln -s /etc/nginx/sites-available/alerta-obs.ssrnservices.in /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d obs-alerta.ssrnservices.in
+sudo certbot --nginx -d alerta-obs.ssrnservices.in
 ```
 
 > Do **not** modify `/etc/nginx/sites-available/alerta.ssrnservices.in` or `/opt/alerta-stack`.
@@ -147,8 +148,8 @@ sudo certbot --nginx -d obs-alerta.ssrnservices.in
 ### 4. Verify Production Stack
 
 ```bash
-curl -fsS http://127.0.0.1:8086/api/config | head -c 300
-curl -fsS https://obs-alerta.ssrnservices.in/api/config | head -c 300
+curl -fsS http://127.0.0.1:8089/api/config | head -c 300
+curl -fsS https://alerta-obs.ssrnservices.in/api/config | head -c 300
 curl -fsS http://127.0.0.1:8095/healthz
 curl -fsS http://127.0.0.1:8095/status
 ```

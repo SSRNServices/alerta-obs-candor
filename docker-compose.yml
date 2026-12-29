@@ -42,7 +42,7 @@ services:
       SECRET_KEY: ${ALERTA_SECRET_KEY:?ALERTA_SECRET_KEY must be set in .env}
       SITE_NAME: "Observium Alerta"
       PLUGINS: ${ALERTA_PLUGINS:-reject,blackout}
-      CORS_ORIGINS: http://localhost:${ALERTA_UI_PORT:-8086},http://127.0.0.1:${ALERTA_UI_PORT:-8086},https://obs-alerta.ssrnservices.in
+      CORS_ORIGINS: http://localhost:${ALERTA_UI_PORT:-8089},http://127.0.0.1:${ALERTA_UI_PORT:-8089},https://${ALERTA_DOMAIN:-alerta-obs.ssrnservices.in}
       ALERT_TIMEOUT: 86400
       HEARTBEAT_TIMEOUT: 300
       # Notification plugins intentionally disabled until Observium validation completes
@@ -75,7 +75,7 @@ services:
       alerta-obs-api:
         condition: service_healthy
     ports:
-      - "${ALERTA_BIND_ADDR:-127.0.0.1}:${ALERTA_UI_PORT:-8086}:80"
+      - "${ALERTA_BIND_ADDR:-127.0.0.1}:${ALERTA_UI_PORT:-8089}:80"
     volumes:
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
       - ./config/custom.css:/etc/nginx/custom.css:ro
