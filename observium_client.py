@@ -629,6 +629,7 @@ class ObserviumClient:
         self.sleep_fn = sleep_fn
         self._use_html_devices = False
         self._use_html_ports = False
+        self._device_cache: dict[str, dict[str, Any]] = {}
         self.session = session or requests.Session()
         self.session.auth = (username, password)
         self.session.headers.setdefault("Accept", "application/json")
@@ -697,19 +698,28 @@ class ObserviumClient:
             )
         return devices
 
+    def get_cached_device(self, device_id: str | int) -> dict[str, Any] | None:
+        return self._device_cache.get(str(device_id))
+
+    def _update_device_cache(self, devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        self._device_cache = {
+            str(d["device_id"]): d for d in devices if d.get("device_id") not in (None, "")
+        }
+        return devices
+
     def fetch_devices(self) -> list[dict[str, Any]]:
         if self._use_html_devices:
-            return self._fetch_devices_via_html()
+            return self._update_device_cache(self._fetch_devices_via_html())
         try:
             payload = self._get("/api/v0/devices")
-            return _extract_collection(payload, "devices")
+            return self._update_device_cache(_extract_collection(payload, "devices"))
         except ObserviumAPIUnsupportedError as exc:
             logger.info(
                 "%s; switching to authenticated Observium CE web view (/devices/format=detail/).",
                 exc,
             )
             self._use_html_devices = True
-            return self._fetch_devices_via_html()
+            return self._update_device_cache(self._fetch_devices_via_html())
 
     def fetch_ports_html(self) -> list[dict[str, Any]]:
         body = self._get_html("/ports/format=list_basic/pagesize=500/")

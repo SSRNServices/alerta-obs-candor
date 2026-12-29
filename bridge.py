@@ -108,6 +108,14 @@ def _format_uptime(uptime_raw: Any) -> str:
     return " ".join(parts)
 
 
+def resolve_customer(location: Any) -> str:
+    """Map Observium device location to Alerta's customer field with clean fallback."""
+    loc = _clean_str(location)
+    if not loc or loc.lower() in _UNKNOWN_LOCATION_VALUES:
+        return "Unknown"
+    return loc
+
+
 def build_tags(location: Any, default_tags: list[str] | None = None) -> list[str]:
     """Build deduplicated Alerta tags including valid Observium location."""
     tags: list[str] = []
@@ -272,6 +280,7 @@ def _build_device_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
+        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": hostname,
         "event": "Device status",
@@ -306,6 +315,7 @@ def _build_reboot_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
+        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": f"{hostname}:uptime",
         "event": "DeviceReboot",
@@ -405,6 +415,7 @@ def _build_port_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
+        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": hostname,
         "event": if_name,
@@ -491,6 +502,7 @@ def _build_utilization_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
+        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": hostname,
         "event": if_name,
@@ -541,6 +553,7 @@ def _build_health_pct_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
+        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": f"{hostname}:{metric_tab}:{entity_id}",
         "event": event,
@@ -591,6 +604,7 @@ def _build_sensor_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
+        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": f"{hostname}:sensor:{sensor_id}",
         "event": "SensorAlert",
@@ -639,6 +653,7 @@ def _build_eventlog_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
+        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": f"{hostname}:eventlog:{event_id}",
         "event": "ObserviumEvent",
@@ -688,6 +703,7 @@ def _build_observium_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
+        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": f"{hostname}:{entity_type}:{entity_id}",
         "event": _clean_str(entry.get("alert_name")) or "ObserviumAlert",
@@ -806,6 +822,7 @@ def normalize_webhook_payload(payload: dict[str, Any], config: Config) -> dict[s
     alerta_payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
+        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": resource,
         "event": event,

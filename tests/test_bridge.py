@@ -16,6 +16,7 @@ from bridge import (
     build_tags,
     format_port_description_and_value,
     normalize_webhook_payload,
+    resolve_customer,
 )
 from config import Config
 from observium_client import (
@@ -248,6 +249,7 @@ def test_initial_bootstrap_alerts_only_down_device(tmp_path: Path) -> None:
     assert payload["text"] == "Device DOWN"
     assert payload["value"] == "GHITORNI-DLF is DOWN | WS-C2960G-24TC-L"
     assert payload["tags"] == ["Ghitorni DLF"]
+    assert payload["customer"] == "Ghitorni DLF"
     assert payload["attributes"]["sourcePoller"] == "observium"
     assert payload["attributes"]["hostname"] == "GHITORNI-DLF"
     assert payload["attributes"]["sysName"] == "GHITORNI-DLF"
@@ -356,10 +358,23 @@ def test_location_tag_mapping_and_origin_is_real_hostname(tmp_path: Path) -> Non
     }
     assert all(p["origin"] == p["resource"] for p in by_resource.values())
     assert by_resource["10G-DEVLA"]["tags"] == ["network", "Devla"]
+    assert by_resource["10G-DEVLA"]["customer"] == "Devla"
     assert by_resource["GHITORNI-DLF"]["tags"] == ["network", "Ghitorni DLF"]
+    assert by_resource["GHITORNI-DLF"]["customer"] == "Ghitorni DLF"
     assert by_resource["BALAJI-INTERNET"]["tags"] == ["network"]
+    assert by_resource["BALAJI-INTERNET"]["customer"] == "Unknown"
     assert by_resource["CHAUDHARY-BROADBAND-2"]["tags"] == ["network"]
+    assert by_resource["CHAUDHARY-BROADBAND-2"]["customer"] == "Unknown"
     assert by_resource["SHREE-BALAJI"]["tags"] == ["network"]
+    assert by_resource["SHREE-BALAJI"]["customer"] == "Unknown"
+
+
+def test_resolve_customer_fallback() -> None:
+    assert resolve_customer("South Delhi") == "South Delhi"
+    assert resolve_customer("  Delhi NCR  ") == "Delhi NCR"
+    assert resolve_customer("") == "Unknown"
+    assert resolve_customer("Unknown") == "Unknown"
+    assert resolve_customer("N/A") == "Unknown"
 
 
 def test_build_tags_skips_unknown_and_deduplicates() -> None:
@@ -439,6 +454,7 @@ def test_observium_client_dict_response_and_retry() -> None:
     assert len(devices) == 1
     assert devices[0]["device_id"] == "6"
     assert devices[0]["hostname"] == "GHITORNI-DLF"
+    assert client.get_cached_device("6") is not None
     assert sleeps == [0.5, 1.0]
 
 

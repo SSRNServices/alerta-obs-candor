@@ -79,6 +79,7 @@ services:
     volumes:
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
       - ./config/custom.css:/etc/nginx/custom.css:ro
+      - ./config/custom.js:/etc/nginx/custom.js:ro
     networks:
       - alerta-obs-net
     healthcheck:
