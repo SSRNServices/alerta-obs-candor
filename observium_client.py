@@ -1,0 +1,871 @@
+from __future__ import annotations
+
+import hashlib
+import html
+import logging
+import re
+import time
+from typing import Any, Callable
+
+import requests
+import urllib3
+
+logger = logging.getLogger(__name__)
+
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
+class ObserviumClientError(RuntimeError):
+    """Raised when an Observium API call fails permanently or exhausts retries."""
+
+
+class ObserviumAPIUnsupportedError(ObserviumClientError):
+    """Raised when an optional Observium CE endpoint is unavailable (403/404)."""
+
+
+def _request_with_retry(
+    session: requests.Session,
+    method: str,
+    url: str,
+    *,
+    timeout: float,
+    max_retries: int,
+    backoff_factor: float,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    **kwargs: Any,
+) -> requests.Response:
+    attempt = 0
+    last_error: Exception | None = None
+
+    while attempt <= max_retries:
+        try:
+            resp = session.request(method, url, timeout=timeout, **kwargs)
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+            last_error = exc
+            if attempt >= max_retries:
+                break
+            delay = backoff_factor * (2 ** attempt)
+            logger.warning(
+                "Transient error calling %s %s (attempt %d/%d): %s; retrying in %.2fs",
+                method,
+                url,
+                attempt + 1,
+                max_retries + 1,
+                exc,
+                delay,
+            )
+            if delay > 0:
+                sleep_fn(delay)
+            attempt += 1
+            continue
+
+        if resp.status_code in RETRYABLE_STATUS_CODES and attempt < max_retries:
+            delay = backoff_factor * (2 ** attempt)
+            logger.warning(
+                "Retryable HTTP %d from %s %s (attempt %d/%d); retrying in %.2fs",
+                resp.status_code,
+                method,
+                url,
+                attempt + 1,
+                max_retries + 1,
+                delay,
+            )
+            if delay > 0:
+                sleep_fn(delay)
+            attempt += 1
+            continue
+
+        return resp
+
+    raise ObserviumClientError(f"Request to {method} {url} failed after {max_retries + 1} attempts: {last_error}")
+
+
+def _upper_hostname(raw: Any) -> str:
+    """Standardize device hostnames and sysNames to stripped ALL CAPS."""
+    if raw is None:
+        return ""
+    return str(raw).strip().upper()
+
+
+def _normalize_record_names(item: dict[str, Any]) -> dict[str, Any]:
+    if item.get("hostname") not in (None, ""):
+        item["hostname"] = _upper_hostname(item["hostname"])
+    if item.get("sysName") not in (None, ""):
+        item["sysName"] = _upper_hostname(item["sysName"])
+    return item
+
+
+def _extract_collection(payload: Any, key: str) -> list[dict[str, Any]]:
+    """Normalize Observium REST responses where records may be a dict keyed by id or a list."""
+    if not isinstance(payload, dict):
+        raise ObserviumClientError(f"Unexpected Observium JSON root type: {type(payload).__name__}")
+
+    status = str(payload.get("status", "ok")).lower()
+    if status not in {"ok", "success", "200", ""}:
+        message = payload.get("message") or payload.get("error") or status
+        raise ObserviumClientError(f"Observium API returned error status: {message}")
+
+    raw = payload.get(key)
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return [_normalize_record_names(dict(item)) for item in raw if isinstance(item, dict)]
+    if isinstance(raw, dict):
+        items: list[dict[str, Any]] = []
+        for map_key, value in raw.items():
+            if not isinstance(value, dict):
+                continue
+            item = dict(value)
+            id_field = {
+                "devices": "device_id",
+                "ports": "port_id",
+                "alerts": "alert_table_id",
+            }.get(key)
+            if id_field and item.get(id_field) in (None, ""):
+                item[id_field] = str(map_key)
+            items.append(_normalize_record_names(item))
+        return items
+    raise ObserviumClientError(f"Unexpected Observium '{key}' type: {type(raw).__name__}")
+
+
+_TR_RE = re.compile(r"<tr([^>]*)>(.*?)</tr>", re.DOTALL | re.IGNORECASE)
+_DEVICE_ROW_RE = re.compile(
+    r'<tr([^>]*?)onclick="openLink\(\'device/device=(\d+)/\'\)"[^>]*>(.*?)</tr>',
+    re.DOTALL | re.IGNORECASE,
+)
+_TD_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.DOTALL | re.IGNORECASE)
+_CLASS_RE = re.compile(r'class="([^"]*)"', re.IGNORECASE)
+_DEVICE_LINK_RE = re.compile(r'data-eid="(\d+)"[^>]*data-etype="device"[^>]*>([^<]+)</a>', re.IGNORECASE)
+_DEVICE_LINK_ALT_RE = re.compile(r'href="device/device=(\d+)/[^"]*"[^>]*>([^<]+)</a>', re.IGNORECASE)
+_DEVICE_NAME_ONLY_RE = re.compile(r'data-etype="device"[^>]*>([^<]+)</a>', re.IGNORECASE)
+_PORT_LINK_RE = re.compile(r'href="device/device=(\d+)/tab=port/port=(\d+)/"[^>]*>([^<]+)</a>', re.IGNORECASE)
+_ENTITY_LINK_RE = re.compile(
+    r'data-eid="(\d+)"[^>]*data-etype="(processor|mempool|sensor)"[^>]*>([^<]+)</a>',
+    re.IGNORECASE,
+)
+_SENSOR_METRIC_RE = re.compile(r"/metric=([a-z0-9_-]+)/", re.IGNORECASE)
+_OS_ICON_RE = re.compile(r"/images/os/([a-z0-9._-]+)\.(?:svg|png|gif)", re.IGNORECASE)
+_DOWN_STATUS_RE = re.compile(r"Down\s*\(([^)]+)\)\s*(.*)", re.IGNORECASE)
+_TAG_RE = re.compile(r"<(?!br\b)[^>]+>", re.IGNORECASE)
+_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_TOOLTIP_RE = re.compile(r'data-tooltip="[^"]*"', re.IGNORECASE)
+_BAR_WIDTH_RE = re.compile(r'<div[^>]*class="bar"[^>]*style="[^"]*width:\s*([0-9]+(?:\.[0-9]+)?)\s*%', re.IGNORECASE)
+_RATE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([kmgte]?bps)", re.IGNORECASE)
+_PCT_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*%")
+_UPTIME_PART_RE = re.compile(r"(\d+)\s*([ywdhms])", re.IGNORECASE)
+_NUM_UNIT_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*(°C|degC|C|dBm|V|A|W|RPM|%)?", re.IGNORECASE)
+
+_UNIT_MULTIPLIERS = {
+    "bps": 1.0,
+    "kbps": 1e3,
+    "mbps": 1e6,
+    "gbps": 1e9,
+    "tbps": 1e12,
+    "ebps": 1e15,
+}
+_UPTIME_SECONDS = {
+    "y": 365 * 86400,
+    "w": 7 * 86400,
+    "d": 86400,
+    "h": 3600,
+    "m": 60,
+    "s": 1,
+}
+
+
+def _cell_lines(raw_html: str) -> list[str]:
+    """Split an HTML table cell on <br> tags and strip markup into clean text lines."""
+    normalized = _BR_RE.sub("\n", raw_html)
+    without_tags = _TAG_RE.sub("", normalized)
+    unescaped = html.unescape(without_tags)
+    return [" ".join(line.split()) for line in unescaped.splitlines() if line.strip()]
+
+
+def _strip_tags(raw_html: str) -> str:
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", raw_html)).split())
+
+
+def parse_rate_to_bps(raw: str) -> float:
+    """Convert Observium formatted bitrate string (e.g. '35.5Mbps') to bits per second."""
+    match = _RATE_RE.search(raw or "")
+    if not match:
+        return 0.0
+    value = float(match.group(1))
+    unit = match.group(2).lower()
+    return value * _UNIT_MULTIPLIERS.get(unit, 1.0)
+
+
+def parse_pct(raw: str) -> float | None:
+    match = _PCT_RE.search(raw or "")
+    if not match:
+        return None
+    return float(match.group(1))
+
+
+def parse_uptime_seconds(raw: Any) -> int | None:
+    """Parse integer seconds or Observium duration string ('1y 99d 7h 33m 2s')."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return int(text)
+    parts = _UPTIME_PART_RE.findall(text)
+    if not parts:
+        return None
+    return sum(int(qty) * _UPTIME_SECONDS[unit.lower()] for qty, unit in parts)
+
+
+def _extract_device_link(raw_html: str) -> tuple[str, str]:
+    m = _DEVICE_LINK_RE.search(raw_html)
+    if m:
+        return m.group(1), html.unescape(m.group(2)).strip()
+    m2 = _DEVICE_LINK_ALT_RE.search(raw_html)
+    if m2:
+        return m2.group(1), html.unescape(m2.group(2)).strip()
+    return "", ""
+
+
+def _extract_percbar_used_pct(raw_html: str) -> float | None:
+    """Extract used % from Observium percbar (first .bar div width is used %)."""
+    cleaned = _TOOLTIP_RE.sub("", raw_html)
+    m = _BAR_WIDTH_RE.search(cleaned)
+    if m:
+        return float(m.group(1))
+    return parse_pct(_strip_tags(cleaned))
+
+
+def parse_devices_html(page_html: str) -> list[dict[str, Any]]:
+    """Parse Observium CE /devices/format=detail/ HTML table into device dicts."""
+    devices: list[dict[str, Any]] = []
+    for match in _DEVICE_ROW_RE.finditer(page_html):
+        attrs, device_id, inner = match.group(1), match.group(2), match.group(3)
+        cls_match = _CLASS_RE.search(attrs)
+        row_classes = set(cls_match.group(1).lower().split() if cls_match else [])
+
+        is_disabled = "disabled" in row_classes
+        is_ignored = "ignore" in row_classes or "ignored" in row_classes
+        is_down = bool(row_classes & {"error", "down"})
+
+        name_match = _DEVICE_NAME_ONLY_RE.search(inner)
+        tds = _TD_RE.findall(inner)
+
+        hostname = _upper_hostname(html.unescape(name_match.group(1))) if name_match else f"DEVICE-{device_id}"
+        location = ""
+        if len(tds) > 2:
+            c2_lines = _cell_lines(tds[2])
+            if len(c2_lines) > 1:
+                location = c2_lines[1]
+
+        os_icon_match = _OS_ICON_RE.search(tds[1]) if len(tds) > 1 else None
+        os_name = os_icon_match.group(1).lower() if os_icon_match else ""
+        version = ""
+        hardware = ""
+        if len(tds) > 4:
+            c4_lines = _cell_lines(tds[4])
+            if c4_lines:
+                version = c4_lines[0]
+            if len(c4_lines) > 1:
+                hardware = c4_lines[1]
+
+        status_type = "snmp"
+        uptime = ""
+        last_polled = ""
+        sys_name = hostname
+        if len(tds) > 5:
+            c5_lines = _cell_lines(tds[5])
+            if c5_lines:
+                uptime_line = c5_lines[0]
+                down_match = _DOWN_STATUS_RE.match(uptime_line)
+                if down_match:
+                    is_down = True
+                    status_type = down_match.group(1).strip().lower()
+                    downtime_dur = down_match.group(2).strip()
+                    last_polled = f"down for {downtime_dur}" if downtime_dur else ""
+                else:
+                    uptime = uptime_line
+            if len(c5_lines) > 1:
+                sys_name = _upper_hostname(c5_lines[1])
+
+        devices.append(
+            {
+                "device_id": str(device_id),
+                "hostname": hostname,
+                "sysName": sys_name,
+                "status": "0" if is_down else "1",
+                "status_type": status_type,
+                "location": location,
+                "hardware": hardware,
+                "os": os_name,
+                "version": version,
+                "uptime": uptime,
+                "last_polled": last_polled,
+                "disabled": "1" if is_disabled else "0",
+                "ignore": "1" if is_ignored else "0",
+            }
+        )
+
+    return devices
+
+
+def parse_ports_html(
+    page_html: str,
+    *,
+    default_device_id: str = "",
+    default_hostname: str = "",
+) -> list[dict[str, Any]]:
+    """Parse Observium CE /ports/format=list_basic/ (or single-device tab=ports) HTML."""
+    ports: list[dict[str, Any]] = []
+    for tr_match in _TR_RE.finditer(page_html):
+        attrs, inner = tr_match.group(1), tr_match.group(2)
+        port_match = _PORT_LINK_RE.search(inner)
+        if not port_match:
+            continue
+
+        device_id = port_match.group(1) or default_device_id
+        port_id = port_match.group(2)
+        if_name = html.unescape(port_match.group(3)).strip()
+
+        cls_match = _CLASS_RE.search(attrs)
+        row_classes = set(cls_match.group(1).lower().split() if cls_match else [])
+
+        if "disabled" in row_classes or "ignore" in row_classes:
+            admin_status = "down"
+            oper_status = "down"
+        elif row_classes & {"error", "down"}:
+            admin_status = "up"
+            oper_status = "down"
+        elif "warning" in row_classes:
+            admin_status = "up"
+            oper_status = "down"
+        else:
+            admin_status = "up"
+            oper_status = "up"
+
+        tds = _TD_RE.findall(inner)
+        hostname = _upper_hostname(default_hostname)
+        if len(tds) > 2:
+            _, parsed_host = _extract_device_link(tds[2])
+            if parsed_host:
+                hostname = _upper_hostname(parsed_host)
+
+        if_alias = ""
+        in_rate = "0bps"
+        out_rate = "0bps"
+        in_util_pct = 0.0
+        out_util_pct = 0.0
+        if_speed = ""
+
+        # Bulk /ports/format=list_basic/ layout: td[3]=port+alias, td[4]=rates, td[5]=util%, td[7]=speed
+        if len(tds) >= 8 and _PORT_LINK_RE.search(tds[3]):
+            p_lines = _cell_lines(tds[3])
+            if len(p_lines) > 1:
+                if_alias = p_lines[1]
+            r_lines = _cell_lines(tds[4])
+            if len(r_lines) >= 1:
+                in_rate = r_lines[0]
+            if len(r_lines) >= 2:
+                out_rate = r_lines[1]
+            u_lines = _cell_lines(tds[5])
+            if len(u_lines) >= 1:
+                in_util_pct = parse_pct(u_lines[0]) or 0.0
+            if len(u_lines) >= 2:
+                out_util_pct = parse_pct(u_lines[1]) or 0.0
+            s_lines = _cell_lines(tds[7])
+            if s_lines:
+                if_speed = s_lines[0]
+        elif len(tds) >= 3:
+            # Single-device /device/device=X/tab=ports/ fallback layout
+            p_lines = _cell_lines(tds[2])
+            if len(p_lines) > 1:
+                if_alias = p_lines[1]
+            for td in tds[3:]:
+                lines = _cell_lines(td)
+                joined = " ".join(lines)
+                if not if_speed and re.search(r"\b\d+(?:\.\d+)?[GMK]bps\b", joined) and "pps" not in joined.lower():
+                    if len(lines) >= 1 and "%" not in lines[0]:
+                        # Skip rate cell (has arrow icons); speed cell usually has MTU line or single Gbps
+                        if "icon-circle-arrow" not in td and re.fullmatch(r"\d+(?:\.\d+)?[GMK]?bps", lines[0], re.I):
+                            if_speed = lines[0]
+                if "icon-circle-arrow" in td:
+                    if "%" in joined and len(lines) >= 2:
+                        in_util_pct = parse_pct(lines[0]) or 0.0
+                        out_util_pct = parse_pct(lines[1]) or 0.0
+                    elif "bps" in joined.lower() and len(lines) >= 2:
+                        in_rate = lines[0]
+                        out_rate = lines[1]
+
+        ports.append(
+            {
+                "port_id": str(port_id),
+                "device_id": str(device_id),
+                "hostname": hostname,
+                "ifName": if_name,
+                "ifDescr": if_name,
+                "ifAlias": if_alias,
+                "ifAdminStatus": admin_status,
+                "ifOperStatus": oper_status,
+                "ifSpeed": if_speed,
+                "in_rate": in_rate,
+                "out_rate": out_rate,
+                "in_bps": parse_rate_to_bps(in_rate),
+                "out_bps": parse_rate_to_bps(out_rate),
+                "in_util_pct": in_util_pct,
+                "out_util_pct": out_util_pct,
+            }
+        )
+
+    return ports
+
+
+def parse_processors_html(page_html: str) -> list[dict[str, Any]]:
+    """Parse Observium CE /health/metric=processor/ HTML table."""
+    processors: list[dict[str, Any]] = []
+    for tr_match in _TR_RE.finditer(page_html):
+        inner = tr_match.group(2)
+        if 'data-etype="processor"' not in inner:
+            continue
+        ent_match = _ENTITY_LINK_RE.search(inner)
+        if not ent_match or ent_match.group(2).lower() != "processor":
+            continue
+
+        tds = _TD_RE.findall(inner)
+        device_id, hostname = _extract_device_link(tds[1]) if len(tds) > 1 else ("", "")
+        proc_id = ent_match.group(1)
+        descr = html.unescape(ent_match.group(3)).strip()
+
+        usage_pct: float | None = None
+        for td in tds[3:]:
+            if "percbar" in td or "%" in td:
+                usage_pct = _extract_percbar_used_pct(td)
+                if usage_pct is not None:
+                    break
+
+        if not device_id or usage_pct is None:
+            continue
+
+        processors.append(
+            {
+                "processor_id": str(proc_id),
+                "device_id": str(device_id),
+                "hostname": _upper_hostname(hostname),
+                "descr": descr,
+                "usage_pct": usage_pct,
+            }
+        )
+    return processors
+
+
+def parse_mempools_html(page_html: str) -> list[dict[str, Any]]:
+    """Parse Observium CE /health/metric=mempool/ HTML table."""
+    mempools: list[dict[str, Any]] = []
+    for tr_match in _TR_RE.finditer(page_html):
+        inner = tr_match.group(2)
+        if 'data-etype="mempool"' not in inner:
+            continue
+        ent_match = _ENTITY_LINK_RE.search(inner)
+        if not ent_match or ent_match.group(2).lower() != "mempool":
+            continue
+
+        tds = _TD_RE.findall(inner)
+        device_id, hostname = _extract_device_link(tds[1]) if len(tds) > 1 else ("", "")
+        mempool_id = ent_match.group(1)
+        descr = html.unescape(ent_match.group(3)).strip()
+
+        usage_pct: float | None = None
+        if len(tds) > 5:
+            usage_pct = parse_pct(_strip_tags(tds[5]))
+        if usage_pct is None and len(tds) > 4:
+            usage_pct = _extract_percbar_used_pct(tds[4])
+
+        if not device_id or usage_pct is None:
+            continue
+
+        mempools.append(
+            {
+                "mempool_id": str(mempool_id),
+                "device_id": str(device_id),
+                "hostname": _upper_hostname(hostname),
+                "descr": descr,
+                "usage_pct": usage_pct,
+            }
+        )
+    return mempools
+
+
+def parse_sensors_html(page_html: str) -> list[dict[str, Any]]:
+    """Parse Observium CE /health/metric=sensors/ HTML table."""
+    sensors: list[dict[str, Any]] = []
+    for tr_match in _TR_RE.finditer(page_html):
+        attrs, inner = tr_match.group(1), tr_match.group(2)
+        if 'data-etype="sensor"' not in inner:
+            continue
+        ent_match = _ENTITY_LINK_RE.search(inner)
+        if not ent_match or ent_match.group(2).lower() != "sensor":
+            continue
+
+        cls_match = _CLASS_RE.search(attrs)
+        row_classes = set(cls_match.group(1).lower().split() if cls_match else [])
+        tds = _TD_RE.findall(inner)
+        device_id, hostname = _extract_device_link(tds[1]) if len(tds) > 1 else ("", "")
+        sensor_id = ent_match.group(1)
+        descr = html.unescape(ent_match.group(3)).strip()
+
+        sensor_class = ""
+        if len(tds) > 3:
+            sensor_class = _strip_tags(tds[3]).lower()
+        if not sensor_class:
+            m_metric = _SENSOR_METRIC_RE.search(inner)
+            if m_metric:
+                sensor_class = m_metric.group(1).lower()
+
+        limits = _strip_tags(tds[4]) if len(tds) > 4 else ""
+        value_raw = _strip_tags(tds[-1]) if len(tds) > 6 else ""
+
+        value_num: float | None = None
+        unit = ""
+        num_match = _NUM_UNIT_RE.search(value_raw)
+        if num_match:
+            try:
+                value_num = float(num_match.group(1))
+                unit = num_match.group(2) or ""
+            except ValueError:
+                value_num = None
+
+        if row_classes & {"error", "down", "alert", "critical"}:
+            state = "critical"
+        elif "warning" in row_classes or "warn" in row_classes:
+            state = "warning"
+        else:
+            state = "ok"
+
+        if not device_id:
+            continue
+
+        sensors.append(
+            {
+                "sensor_id": str(sensor_id),
+                "device_id": str(device_id),
+                "hostname": _upper_hostname(hostname),
+                "sensor_class": sensor_class,
+                "descr": descr,
+                "limits": limits,
+                "value_raw": value_raw,
+                "value_num": value_num,
+                "unit": unit,
+                "state": state,
+            }
+        )
+    return sensors
+
+
+def parse_eventlog_html(page_html: str) -> list[dict[str, Any]]:
+    """Parse Observium CE /eventlog/ HTML table."""
+    events: list[dict[str, Any]] = []
+    for tr_match in _TR_RE.finditer(page_html):
+        attrs, inner = tr_match.group(1), tr_match.group(2)
+        tds = _TD_RE.findall(inner)
+        if len(tds) < 5:
+            continue
+        timestamp = _strip_tags(tds[1])
+        if not re.match(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}", timestamp):
+            continue
+
+        device_id, hostname = _extract_device_link(tds[2])
+        if not hostname:
+            continue
+
+        entity_type = _strip_tags(tds[3])
+        message = _strip_tags(tds[4])
+        cls_match = _CLASS_RE.search(attrs)
+        row_classes = set(cls_match.group(1).lower().split() if cls_match else [])
+
+        if row_classes & {"error", "down", "critical"}:
+            severity = "critical"
+        elif "warning" in row_classes:
+            severity = "warning"
+        elif "information" in row_classes:
+            severity = "informational"
+        else:
+            severity = "normal"
+
+        digest = hashlib.sha1(f"{timestamp}|{device_id}|{entity_type}|{message}".encode("utf-8")).hexdigest()[:16]
+        events.append(
+            {
+                "event_id": digest,
+                "timestamp": timestamp,
+                "device_id": str(device_id),
+                "hostname": _upper_hostname(hostname),
+                "entity_type": entity_type,
+                "message": message,
+                "severity": severity,
+            }
+        )
+    return events
+
+
+class ObserviumClient:
+    """HTTP client for Observium CE (REST API /api/v0/* with authenticated CE web view fallback)."""
+
+    def __init__(
+        self,
+        base_url: str,
+        username: str,
+        password: str,
+        *,
+        verify_ssl: bool = True,
+        timeout: float = 15.0,
+        max_retries: int = 3,
+        backoff_factor: float = 1.0,
+        session: requests.Session | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.verify_ssl = verify_ssl
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.backoff_factor = backoff_factor
+        self.sleep_fn = sleep_fn
+        self._use_html_devices = False
+        self._use_html_ports = False
+        self.session = session or requests.Session()
+        self.session.auth = (username, password)
+        self.session.headers.setdefault("Accept", "application/json")
+        self.session.headers.setdefault("User-Agent", "candor-obs-alerta-bridge/2.0")
+        self.session.verify = verify_ssl
+
+        if not verify_ssl:
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+    def _get(self, path: str, *, allow_unsupported: bool = False, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        url = f"{self.base_url}{path}"
+        resp = _request_with_retry(
+            self.session,
+            "GET",
+            url,
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            backoff_factor=self.backoff_factor,
+            sleep_fn=self.sleep_fn,
+            params=params,
+        )
+        if allow_unsupported and resp.status_code in {403, 404, 405, 501}:
+            raise ObserviumAPIUnsupportedError(f"Observium endpoint {path} returned HTTP {resp.status_code}")
+        if resp.status_code >= 400:
+            raise ObserviumClientError(
+                f"Observium GET {path} failed with HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+        try:
+            return resp.json()
+        except ValueError as exc:
+            ct = (resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in ct or resp.text.lstrip().startswith(("<!DOCTYPE", "<html")):
+                raise ObserviumAPIUnsupportedError(
+                    f"Observium GET {path} returned HTML instead of JSON (likely Observium CE without /api/v0)"
+                ) from exc
+            raise ObserviumClientError(f"Observium GET {path} returned invalid JSON: {exc}") from exc
+
+    def _get_html(self, path: str) -> str:
+        url = f"{self.base_url}{path}"
+        resp = _request_with_retry(
+            self.session,
+            "GET",
+            url,
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            backoff_factor=self.backoff_factor,
+            sleep_fn=self.sleep_fn,
+            headers={"Accept": "text/html,application/xhtml+xml"},
+        )
+        if resp.status_code >= 400:
+            raise ObserviumClientError(
+                f"Observium GET {path} failed with HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+        if 'name="password"' in resp.text.lower():
+            raise ObserviumClientError(
+                f"Observium returned a login page for {path}; check OBSERVIUM_USER and OBSERVIUM_PASS."
+            )
+        return resp.text
+
+    def _fetch_devices_via_html(self) -> list[dict[str, Any]]:
+        body = self._get_html("/devices/format=detail/")
+        devices = parse_devices_html(body)
+        if not devices:
+            raise ObserviumClientError(
+                "Observium /devices/format=detail/ HTML contained no parseable device rows."
+            )
+        return devices
+
+    def fetch_devices(self) -> list[dict[str, Any]]:
+        if self._use_html_devices:
+            return self._fetch_devices_via_html()
+        try:
+            payload = self._get("/api/v0/devices")
+            return _extract_collection(payload, "devices")
+        except ObserviumAPIUnsupportedError as exc:
+            logger.info(
+                "%s; switching to authenticated Observium CE web view (/devices/format=detail/).",
+                exc,
+            )
+            self._use_html_devices = True
+            return self._fetch_devices_via_html()
+
+    def fetch_ports_html(self) -> list[dict[str, Any]]:
+        body = self._get_html("/ports/format=list_basic/pagesize=500/")
+        return parse_ports_html(body)
+
+    def fetch_device_ports(self, device: dict[str, Any]) -> list[dict[str, Any]]:
+        device_id = str(device.get("device_id") or "")
+        hostname = str(device.get("hostname") or "")
+        body = self._get_html(f"/device/device={device_id}/tab=ports/")
+        return parse_ports_html(body, default_device_id=device_id, default_hostname=hostname)
+
+    def fetch_ports(self, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        if self._use_html_ports:
+            return self.fetch_ports_html()
+        try:
+            payload = self._get("/api/v0/ports", params=params)
+            return _extract_collection(payload, "ports")
+        except ObserviumAPIUnsupportedError as exc:
+            logger.info(
+                "%s; switching to authenticated Observium CE web view (/ports/format=list_basic/pagesize=500/).",
+                exc,
+            )
+            self._use_html_ports = True
+            return self.fetch_ports_html()
+
+    def fetch_processors_html(self) -> list[dict[str, Any]]:
+        body = self._get_html("/health/metric=processor/pagesize=500/")
+        return parse_processors_html(body)
+
+    def fetch_mempools_html(self) -> list[dict[str, Any]]:
+        body = self._get_html("/health/metric=mempool/pagesize=500/")
+        return parse_mempools_html(body)
+
+    def fetch_sensors_html(self) -> list[dict[str, Any]]:
+        body = self._get_html("/health/metric=sensors/pagesize=500/")
+        return parse_sensors_html(body)
+
+    def fetch_health(self) -> dict[str, list[dict[str, Any]]]:
+        """Fetch CPU, memory pool, and hardware sensor metrics across all devices."""
+        return {
+            "processors": self.fetch_processors_html(),
+            "mempools": self.fetch_mempools_html(),
+            "sensors": self.fetch_sensors_html(),
+        }
+
+    def fetch_device_health(self, device: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        device_id = str(device.get("device_id") or "")
+        all_health = self.fetch_health()
+        return {
+            key: [item for item in items if str(item.get("device_id")) == device_id]
+            for key, items in all_health.items()
+        }
+
+    def fetch_eventlog(self) -> list[dict[str, Any]]:
+        body = self._get_html("/eventlog/")
+        return parse_eventlog_html(body)
+
+    def fetch_alerts(self) -> list[dict[str, Any]]:
+        payload = self._get("/api/v0/alerts", allow_unsupported=True)
+        return _extract_collection(payload, "alerts")
+
+
+class ObserviumDBReader:
+    """Optional read-only MariaDB reader for Observium alert_table & eventlog."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        user: str,
+        password: str,
+        database: str = "observium",
+        connect_timeout: int = 10,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.user = user
+        self.password = password
+        self.database = database
+        self.connect_timeout = connect_timeout
+
+    def _connect(self) -> Any:
+        try:
+            import pymysql  # type: ignore[import-not-found]
+            import pymysql.cursors  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise ObserviumClientError(
+                "PyMySQL is required for OBSERVIUM_DB_ENABLED=true. Install PyMySQL."
+            ) from exc
+
+        return pymysql.connect(
+            host=self.host,
+            port=self.port,
+            user=self.user,
+            password=self.password,
+            database=self.database,
+            connect_timeout=self.connect_timeout,
+            read_timeout=self.connect_timeout,
+            cursorclass=pymysql.cursors.DictCursor,
+            autocommit=True,
+        )
+
+    def fetch_active_alert_table(self) -> list[dict[str, Any]]:
+        """Read failing alert_table entries joined with device metadata (read-only)."""
+        query = """
+            SELECT
+                at.alert_table_id,
+                at.alert_test_id,
+                at.device_id,
+                at.entity_type,
+                at.entity_id,
+                at.alert_ok,
+                at.alert_status,
+                at.last_message,
+                at.last_changed,
+                at.last_checked,
+                d.hostname,
+                d.location,
+                d.hardware,
+                d.os
+            FROM alert_table AS at
+            INNER JOIN devices AS d ON d.device_id = at.device_id
+            WHERE at.alert_ok = 0
+        """
+        conn = self._connect()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(query)
+                return list(cursor.fetchall())
+        finally:
+            conn.close()
+
+    def fetch_recent_critical_eventlog(self, lookback_minutes: int = 10) -> list[dict[str, Any]]:
+        """Read recent high-severity eventlog entries (read-only)."""
+        query = """
+            SELECT
+                e.event_id,
+                e.device_id,
+                e.timestamp,
+                e.message,
+                e.type,
+                e.severity,
+                d.hostname,
+                d.location,
+                d.hardware,
+                d.os
+            FROM eventlog AS e
+            INNER JOIN devices AS d ON d.device_id = e.device_id
+            WHERE e.timestamp >= DATE_SUB(NOW(), INTERVAL %s MINUTE)
+              AND e.severity <= 4
+            ORDER BY e.event_id ASC
+        """
+        conn = self._connect()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(query, (int(lookback_minutes),))
+                return list(cursor.fetchall())
+        finally:
+            conn.close()

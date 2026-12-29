@@ -1,0 +1,152 @@
+name: alerta-obs
+
+services:
+  alerta-obs-postgres:
+    image: postgres:16-alpine
+    container_name: alerta-obs-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: alerta
+      POSTGRES_PASSWORD: ${ALERTA_DB_PASSWORD:?ALERTA_DB_PASSWORD must be set in .env}
+      POSTGRES_DB: alerta_obs
+    volumes:
+      - alerta_obs_pgdata:/var/lib/postgresql/data
+    networks:
+      - alerta-obs-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U alerta -d alerta_obs"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  alerta-obs-api:
+    image: alerta/alerta-web:latest
+    container_name: alerta-obs-api
+    restart: unless-stopped
+    depends_on:
+      alerta-obs-postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://alerta:${ALERTA_DB_PASSWORD:?ALERTA_DB_PASSWORD must be set in .env}@alerta-obs-postgres:5432/alerta_obs
+      ALERTA_SVR_CONF_FILE: /app/alertad.conf
+      AUTH_REQUIRED: "True"
+      ADMIN_USERS: ${ALERTA_ADMIN_USER:-admin@ssrnservices.in}
+      ADMIN_PASSWORD: ${ALERTA_ADMIN_PASSWORD:?ALERTA_ADMIN_PASSWORD must be set in .env}
+      ADMIN_KEY: ${ALERTA_API_KEY:?ALERTA_API_KEY must be set in .env}
+      SECRET_KEY: ${ALERTA_SECRET_KEY:?ALERTA_SECRET_KEY must be set in .env}
+      SITE_NAME: "Observium Alerta"
+      PLUGINS: ${ALERTA_PLUGINS:-reject,blackout}
+      CORS_ORIGINS: http://localhost:${ALERTA_UI_PORT:-8086},http://127.0.0.1:${ALERTA_UI_PORT:-8086},https://obs-alerta.ssrnservices.in
+      ALERT_TIMEOUT: 86400
+      HEARTBEAT_TIMEOUT: 300
+      # Notification plugins intentionally disabled until Observium validation completes
+      SLACK_WEBHOOK_URL: ""
+    volumes:
+      - ./config/alertad.conf:/app/alertad.conf:ro
+    networks:
+      - alerta-obs-net
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/config', timeout=5).read()\" || curl -fsS http://127.0.0.1:8080/api/config >/dev/null",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  alerta-obs-ui:
+    image: nginx:alpine
+    container_name: alerta-obs-ui
+    restart: unless-stopped
+    depends_on:
+      alerta-obs-api:
+        condition: service_healthy
+    ports:
+      - "${ALERTA_BIND_ADDR:-127.0.0.1}:${ALERTA_UI_PORT:-8086}:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./config/custom.css:/etc/nginx/custom.css:ro
+    networks:
+      - alerta-obs-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/api/config >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  obs-alerta-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: candor-obs-alerta-bridge:latest
+    container_name: candor-obs-alerta-bridge
+    restart: unless-stopped
+    depends_on:
+      alerta-obs-api:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      STATE_FILE: /data/state.json
+      ALERTA_API_URL: http://alerta-obs-api:8080/api
+    ports:
+      - "127.0.0.1:${LISTEN_PORT:-8095}:${LISTEN_PORT:-8095}"
+    volumes:
+      - obs-alerta-state:/data
+    networks:
+      - alerta-obs-net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, urllib.request; p = os.getenv('LISTEN_PORT', '8095'); urllib.request.urlopen(f'http://127.0.0.1:{p}/healthz', timeout=4).read()",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    # Uncomment if you enable OBSERVIUM_DB_ENABLED=true or want to poll Observium internally:
+    # networks:
+    #   - alerta-obs-net
+    #   - observium_net
+
+volumes:
+  alerta_obs_pgdata:
+    name: alerta_obs_pgdata
+  obs-alerta-state:
+    name: candor-obs-alerta-state
+
+networks:
+  alerta-obs-net:
+    name: alerta-obs-net
+    driver: bridge
+  # observium_net:
+  #   external: true
+  #   name: <your-observium-docker-network-name>

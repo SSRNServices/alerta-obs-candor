@@ -1,0 +1,204 @@
+/* Custom Observium Alerta UI overrides — injected via alerta-obs-ui Nginx proxy */
+
+/* 1. Natural horizontal-scroll table sizing (prevents stretching Description with huge empty space) */
+.alert-table .v-table__overflow,
+.v-table__overflow,
+.v-data-table__wrapper,
+.table-responsive {
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  width: 100% !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+.alert-table .v-table,
+.v-data-table__wrapper > table,
+.table-responsive > table,
+table.v-table {
+  width: auto !important;
+  min-width: 100% !important;
+  table-layout: auto !important;
+  border-collapse: collapse !important;
+}
+
+.alert-table .fixed-table {
+  display: inline-block !important;
+  table-layout: auto !important;
+  width: auto !important;
+  vertical-align: middle !important;
+}
+
+/* 2. Single-line cells with compact, uniform spacing — no huge gap between Description and Value */
+.alert-table .v-table thead th,
+.alert-table .v-table tbody td,
+.v-data-table thead th,
+.v-data-table tbody td,
+table thead th,
+table tbody td {
+  white-space: nowrap !important;
+  word-break: normal !important;
+  overflow-wrap: normal !important;
+  text-overflow: clip !important;
+  overflow: visible !important;
+  width: 1% !important;
+  height: 40px !important;
+  padding: 0 14px !important;
+  vertical-align: middle !important;
+  line-height: 1.3 !important;
+}
+
+.alert-table .text-truncate,
+.alert-table .fixed-table .text-truncate,
+.alert-table .v-table tbody td span {
+  white-space: nowrap !important;
+  word-break: normal !important;
+  overflow-wrap: normal !important;
+  text-overflow: clip !important;
+  overflow: visible !important;
+}
+
+.alert-table .v-table tbody td {
+  color: #1A1A1A !important;
+}
+
+/* Let the trailing action column absorb extra space on the far right, never between Description and Value */
+.alert-table .v-table thead th:last-child,
+.alert-table .v-table tbody td:last-child,
+.v-data-table thead th:last-child,
+.v-data-table tbody td:last-child,
+table thead th:last-child,
+table tbody td:last-child {
+  width: auto !important;
+  min-width: 180px !important;
+  padding: 0 16px 0 24px !important;
+  text-align: right !important;
+}
+
+/* 3. Prevent row-hover quick actions (div.action-buttons in Alerta 8.9.0) from covering or truncating Value text */
+.alert-table .v-table tbody tr,
+.v-data-table tbody tr,
+table tbody tr {
+  position: relative !important;
+}
+
+.alert-table .v-table tbody tr:hover td,
+.v-data-table tbody tr:hover td,
+table tbody tr:hover td {
+  max-width: none !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+}
+
+/* Move Alerta 8.9.0's floating absolute toolbar into normal flow inside its own trailing cell */
+.alert-table .v-table tbody td div.action-buttons,
+div.action-buttons {
+  position: static !important;
+  right: auto !important;
+  top: auto !important;
+  height: auto !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 2px !important;
+  background: transparent !important;
+  font-size: 0 !important; /* hides Alerta's stray literal " ... " prefix inside div.action-buttons */
+  opacity: 0 !important;
+  transition: opacity 0.12s ease !important;
+  white-space: nowrap !important;
+  vertical-align: middle !important;
+}
+
+.alert-table .v-table tbody tr:hover td div.action-buttons,
+tr:hover div.action-buttons {
+  opacity: 1 !important;
+}
+
+div.action-buttons .v-btn,
+div.action-buttons .v-btn--icon,
+.alert-actions,
+.v-data-table tbody tr .actions {
+  font-size: 13px !important;
+  z-index: 2;
+}
+
+.alert-actions {
+  position: sticky !important;
+  right: 0 !important;
+  margin-left: auto !important;
+  padding-left: 12px !important;
+  background: inherit !important;
+}
+
+/* 4. Crisp pastel row backgrounds matching COLOR_MAP with charcoal text */
+.alert-table .v-table tbody tr.critical,
+.alert-table .v-table tbody tr[style*="#f5824a" i] {
+  background-color: #F5824A !important;
+  color: #1A1A1A !important;
+}
+
+.alert-table .v-table tbody tr.major,
+.alert-table .v-table tbody tr[style*="#fad2b4" i] {
+  background-color: #FAD2B4 !important;
+  color: #1A1A1A !important;
+}
+
+.alert-table .v-table tbody tr.minor,
+.alert-table .v-table tbody tr[style*="#fff9c4" i] {
+  background-color: #FFF9C4 !important;
+  color: #1A1A1A !important;
+}
+
+.alert-table .v-table tbody tr.warning,
+.alert-table .v-table tbody tr[style*="#ffffff" i] {
+  background-color: #FFFFFF !important;
+  color: #1A1A1A !important;
+}
+
+.alert-table .v-table tbody tr.normal,
+.alert-table .v-table tbody tr.ok,
+.alert-table .v-table tbody tr.cleared,
+.alert-table .v-table tbody tr[style*="#e8f5e9" i] {
+  background-color: #E8F5E9 !important;
+  color: #1A1A1A !important;
+}
+
+/* 5. Bold high-contrast severity pill badges */
+.alert-table .label-critical,
+.label-critical {
+  background-color: #D9381E !important;
+  color: #FFFFFF !important;
+  font-weight: 700 !important;
+  border-radius: 4px !important;
+  padding: 2px 7px !important;
+}
+
+.alert-table .label-major,
+.label-major {
+  background-color: #F57C00 !important;
+  color: #FFFFFF !important;
+  font-weight: 700 !important;
+  border-radius: 4px !important;
+  padding: 2px 7px !important;
+}
+
+.alert-table .label-minor,
+.label-minor {
+  background-color: #F9A825 !important;
+  color: #1A1A1A !important;
+  font-weight: 700 !important;
+  border-radius: 4px !important;
+  padding: 2px 7px !important;
+}
+
+.alert-table .label-normal,
+.alert-table .label-ok,
+.alert-table .label-cleared,
+.label-normal,
+.label-ok,
+.label-cleared {
+  background-color: #2E7D32 !important;
+  color: #FFFFFF !important;
+  font-weight: 700 !important;
+  border-radius: 4px !important;
+  padding: 2px 7px !important;
+}
