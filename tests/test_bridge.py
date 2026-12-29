@@ -16,13 +16,13 @@ from bridge import (
     build_tags,
     format_port_description_and_value,
     normalize_webhook_payload,
-    resolve_customer,
 )
 from config import Config
 from observium_client import (
     ObserviumAPIUnsupportedError,
     ObserviumClient,
     ObserviumClientError,
+    clean_location,
     parse_devices_html,
     parse_eventlog_html,
     parse_mempools_html,
@@ -249,7 +249,8 @@ def test_initial_bootstrap_alerts_only_down_device(tmp_path: Path) -> None:
     assert payload["text"] == "Device DOWN"
     assert payload["value"] == "GHITORNI-DLF is DOWN | WS-C2960G-24TC-L"
     assert payload["tags"] == ["Ghitorni DLF"]
-    assert payload["customer"] == "Ghitorni DLF"
+    assert "customer" not in payload
+    assert payload["attributes"]["location"] == "Ghitorni DLF"
     assert payload["attributes"]["sourcePoller"] == "observium"
     assert payload["attributes"]["hostname"] == "GHITORNI-DLF"
     assert payload["attributes"]["sysName"] == "GHITORNI-DLF"
@@ -358,23 +359,67 @@ def test_location_tag_mapping_and_origin_is_real_hostname(tmp_path: Path) -> Non
     }
     assert all(p["origin"] == p["resource"] for p in by_resource.values())
     assert by_resource["10G-DEVLA"]["tags"] == ["network", "Devla"]
-    assert by_resource["10G-DEVLA"]["customer"] == "Devla"
+    assert "customer" not in by_resource["10G-DEVLA"]
+    assert by_resource["10G-DEVLA"]["attributes"]["location"] == "Devla"
     assert by_resource["GHITORNI-DLF"]["tags"] == ["network", "Ghitorni DLF"]
-    assert by_resource["GHITORNI-DLF"]["customer"] == "Ghitorni DLF"
+    assert "customer" not in by_resource["GHITORNI-DLF"]
+    assert by_resource["GHITORNI-DLF"]["attributes"]["location"] == "Ghitorni DLF"
     assert by_resource["BALAJI-INTERNET"]["tags"] == ["network"]
-    assert by_resource["BALAJI-INTERNET"]["customer"] == "Unknown"
+    assert "customer" not in by_resource["BALAJI-INTERNET"]
+    assert "location" not in by_resource["BALAJI-INTERNET"]["attributes"]
     assert by_resource["CHAUDHARY-BROADBAND-2"]["tags"] == ["network"]
-    assert by_resource["CHAUDHARY-BROADBAND-2"]["customer"] == "Unknown"
+    assert "customer" not in by_resource["CHAUDHARY-BROADBAND-2"]
+    assert "location" not in by_resource["CHAUDHARY-BROADBAND-2"]["attributes"]
     assert by_resource["SHREE-BALAJI"]["tags"] == ["network"]
-    assert by_resource["SHREE-BALAJI"]["customer"] == "Unknown"
+    assert "customer" not in by_resource["SHREE-BALAJI"]
+    assert "location" not in by_resource["SHREE-BALAJI"]["attributes"]
 
 
-def test_resolve_customer_fallback() -> None:
-    assert resolve_customer("South Delhi") == "South Delhi"
-    assert resolve_customer("  Delhi NCR  ") == "Delhi NCR"
-    assert resolve_customer("") == "Unknown"
-    assert resolve_customer("Unknown") == "Unknown"
-    assert resolve_customer("N/A") == "Unknown"
+def test_clean_location_ignores_placeholders() -> None:
+    assert clean_location("South Delhi") == "South Delhi"
+    assert clean_location("  Delhi NCR  ") == "Delhi NCR"
+    assert clean_location("") == ""
+    assert clean_location("Unknown") == ""
+    assert clean_location("None") == ""
+    assert clean_location("N/A") == ""
+
+
+def test_case_insensitive_hostname_location_lookup(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path, monitor_ports=True, alerta_default_tags=["observium"])
+    obs, alerta = _make_mock_clients()
+    obs.fetch_devices.return_value = [
+        {
+            "device_id": "42",
+            "hostname": "40g-sangam-vihar",
+            "sysName": "40g-sangam-vihar",
+            "status": "1",
+            "status_type": "snmp",
+            "location": "South Delhi",
+            "hardware": "CloudEngine S5735",
+            "os": "vrp",
+            "disabled": "0",
+        }
+    ]
+    obs.fetch_ports.return_value = [
+        {
+            "port_id": "77",
+            "device_id": "",
+            "hostname": "40G-SANGAM-VIHAR",
+            "ifName": "XGigabitEthernet0/0/1",
+            "ifAlias": "UPLINK-CORE",
+            "ifAdminStatus": "up",
+            "ifOperStatus": "down",
+        }
+    ]
+
+    bridge = ObserviumAlertaBridge(cfg, obs, alerta, StateStore(cfg.state_file))
+    res = bridge.run_cycle()
+    assert res.alerts_sent == 1
+    payload = alerta.send_alert.call_args[0][0]
+    assert "customer" not in payload
+    assert payload["origin"] == "40G-SANGAM-VIHAR"
+    assert payload["tags"] == ["observium", "South Delhi"]
+    assert payload["attributes"]["location"] == "South Delhi"
 
 
 def test_build_tags_skips_unknown_and_deduplicates() -> None:
@@ -455,6 +500,8 @@ def test_observium_client_dict_response_and_retry() -> None:
     assert devices[0]["device_id"] == "6"
     assert devices[0]["hostname"] == "GHITORNI-DLF"
     assert client.get_cached_device("6") is not None
+    assert client.get_cached_device_by_hostname("ghitorni-dlf") is not None
+    assert client.get_cached_device_by_hostname("GHITORNI-DLF") is not None
     assert sleeps == [0.5, 1.0]
 
 
@@ -626,6 +673,8 @@ def test_webhook_receiver_and_auth(tmp_path: Path) -> None:
     assert normalized["origin"] == "GHITORNI-DLF"
     assert normalized["severity"] == "critical"
     assert normalized["tags"] == ["Ghitorni DLF"]
+    assert "customer" not in normalized
+    assert normalized["attributes"]["location"] == "Ghitorni DLF"
     assert normalized["attributes"]["sourcePoller"] == "observium-webhook"
     assert normalized["attributes"]["deviceId"] == "6"
 
@@ -647,6 +696,8 @@ def test_webhook_recovery_normalization(tmp_path: Path) -> None:
     assert normalized["origin"] == "10G-DEVLA"
     assert normalized["severity"] == "normal"
     assert normalized["tags"] == ["Devla"]
+    assert "customer" not in normalized
+    assert normalized["attributes"]["location"] == "Devla"
 
 
 def test_config_from_env_validation() -> None:

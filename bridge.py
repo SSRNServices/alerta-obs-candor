@@ -13,13 +13,13 @@ from observium_client import (
     ObserviumClient,
     ObserviumClientError,
     ObserviumDBReader,
+    clean_location,
     parse_uptime_seconds,
 )
 from state import StateStore
 
 logger = logging.getLogger(__name__)
 
-_UNKNOWN_LOCATION_VALUES = {"", "unknown", "none", "n/a", "na", "null", "unset", "-"}
 _UP_PORT_STATES = {"up"}
 _DEFAULT_UPLINK_KEYWORD_RE = re.compile(
     r"(uplink|trunk|sfp|ten-?gig|10ge|xgig|10g|bgp|peer|olt|core|wan|isp|pop)",
@@ -108,14 +108,6 @@ def _format_uptime(uptime_raw: Any) -> str:
     return " ".join(parts)
 
 
-def resolve_customer(location: Any) -> str:
-    """Map Observium device location to Alerta's customer field with clean fallback."""
-    loc = _clean_str(location)
-    if not loc or loc.lower() in _UNKNOWN_LOCATION_VALUES:
-        return "Unknown"
-    return loc
-
-
 def build_tags(location: Any, default_tags: list[str] | None = None) -> list[str]:
     """Build deduplicated Alerta tags including valid Observium location."""
     tags: list[str] = []
@@ -127,12 +119,36 @@ def build_tags(location: Any, default_tags: list[str] | None = None) -> list[str
             tags.append(cleaned)
             seen.add(cleaned.lower())
 
-    loc = _clean_str(location)
-    if loc and loc.lower() not in _UNKNOWN_LOCATION_VALUES and loc.lower() not in seen:
+    loc = clean_location(location)
+    if loc and loc.lower() not in seen:
         tags.append(loc)
         seen.add(loc.lower())
 
     return tags
+
+
+def _index_devices_by_hostname(devices_by_id: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    by_host: dict[str, dict[str, Any]] = {}
+    for device in devices_by_id.values():
+        for field_name in ("hostname", "sysName"):
+            name = _clean_str(device.get(field_name)).lower()
+            if name:
+                by_host[name] = device
+    return by_host
+
+
+def _lookup_device(
+    devices_by_id: dict[str, dict[str, Any]],
+    devices_by_hostname: dict[str, dict[str, Any]],
+    device_id: str,
+    hostname: Any = None,
+) -> dict[str, Any] | None:
+    if device_id and device_id in devices_by_id:
+        return devices_by_id[device_id]
+    host_key = _clean_str(hostname).lower()
+    if host_key:
+        return devices_by_hostname.get(host_key)
+    return None
 
 
 def _status_type_label(status_type: str) -> str:
@@ -154,12 +170,15 @@ def _base_device_attributes(device: dict[str, Any], config: Config, *, source_po
     hostname = _upper_name(device.get("hostname"))
     sys_name = _upper_name(device.get("sysName"))
     version = _clean_str(device.get("version"))
+    location = clean_location(device.get("location"))
     if hostname:
         attrs["hostname"] = hostname
     if sys_name:
         attrs["sysName"] = sys_name
     if version:
         attrs["version"] = version
+    if location:
+        attrs["location"] = location
     return attrs
 
 
@@ -280,7 +299,6 @@ def _build_device_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
-        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": hostname,
         "event": "Device status",
@@ -315,7 +333,6 @@ def _build_reboot_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
-        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": f"{hostname}:uptime",
         "event": "DeviceReboot",
@@ -415,7 +432,6 @@ def _build_port_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
-        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": hostname,
         "event": if_name,
@@ -502,7 +518,6 @@ def _build_utilization_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
-        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": hostname,
         "event": if_name,
@@ -553,7 +568,6 @@ def _build_health_pct_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
-        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": f"{hostname}:{metric_tab}:{entity_id}",
         "event": event,
@@ -604,7 +618,6 @@ def _build_sensor_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
-        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": f"{hostname}:sensor:{sensor_id}",
         "event": "SensorAlert",
@@ -631,7 +644,7 @@ def _build_eventlog_alert_payload(
         or _upper_name(entry.get("hostname"))
         or f"DEVICE-{device_id}"
     )
-    location = _clean_str((device or {}).get("location"))
+    location = clean_location((device or {}).get("location")) or clean_location(entry.get("location"))
     event_id = _clean_str(entry.get("event_id"))
     entity_type = _clean_str(entry.get("entity_type")) or "device"
     message = _clean_str(entry.get("message"))
@@ -641,6 +654,8 @@ def _build_eventlog_alert_payload(
         severity = "informational"
 
     attrs = _base_device_attributes(device or {"device_id": device_id}, config, source_poller="observium-eventlog")
+    if location:
+        attrs["location"] = location
     attrs.update(
         {
             "eventId": event_id,
@@ -653,7 +668,6 @@ def _build_eventlog_alert_payload(
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
-        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": f"{hostname}:eventlog:{event_id}",
         "event": "ObserviumEvent",
@@ -683,7 +697,7 @@ def _build_observium_alert_payload(
         or _upper_name(entry.get("hostname"))
         or f"DEVICE-{device_id}"
     )
-    location = _clean_str((device or {}).get("location") or entry.get("location"))
+    location = clean_location((device or {}).get("location")) or clean_location(entry.get("location"))
     hardware = _clean_str((device or {}).get("hardware") or entry.get("hardware"))
     os_name = _clean_str((device or {}).get("os") or entry.get("os"))
     entity_type = _clean_str(entry.get("entity_type")) or "alert"
@@ -700,10 +714,20 @@ def _build_observium_alert_payload(
         value = "ALERT"
         text = raw_msg or f"Observium alert {alert_id} active on {hostname} ({entity_type}:{entity_id})"
 
+    attributes: dict[str, Any] = {
+        "sourcePoller": source_tag,
+        "deviceId": device_id,
+        "alertTableId": alert_id,
+        "hardware": hardware,
+        "os": os_name,
+        "observiumUrl": config.device_url(device_id) if device_id else config.normalized_observium_url(),
+    }
+    if location:
+        attributes["location"] = location
+
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
-        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": f"{hostname}:{entity_type}:{entity_id}",
         "event": _clean_str(entry.get("alert_name")) or "ObserviumAlert",
@@ -711,14 +735,7 @@ def _build_observium_alert_payload(
         "value": value,
         "text": text,
         "tags": build_tags(location, config.alerta_default_tags),
-        "attributes": {
-            "sourcePoller": source_tag,
-            "deviceId": device_id,
-            "alertTableId": alert_id,
-            "hardware": hardware,
-            "os": os_name,
-            "observiumUrl": config.device_url(device_id) if device_id else config.normalized_observium_url(),
-        },
+        "attributes": attributes,
     }
     if config.alerta_alert_timeout:
         payload["timeout"] = config.alerta_alert_timeout
@@ -751,7 +768,7 @@ def normalize_webhook_payload(payload: dict[str, Any], config: Config) -> dict[s
     if not hostname:
         hostname = f"DEVICE-{device_id}" if device_id else "OBSERVIUM-UNKNOWN"
 
-    location = _clean_str(_pick_first(merged, "location", "DEVICE_LOCATION"))
+    location = clean_location(_pick_first(merged, "location", "DEVICE_LOCATION"))
     hardware = _clean_str(_pick_first(merged, "hardware", "DEVICE_HARDWARE"))
     os_name = _clean_str(_pick_first(merged, "os", "DEVICE_OS"))
     entity_name = _clean_str(
@@ -815,6 +832,8 @@ def normalize_webhook_payload(payload: dict[str, Any], config: Config) -> dict[s
     }
     if entity_type:
         attributes["entityType"] = entity_type
+    if location:
+        attributes["location"] = location
     timestamp = _pick_first(merged, "timestamp", "ALERT_UNIXTIME", "time")
     if timestamp is not None:
         attributes["observiumTimestamp"] = str(timestamp)
@@ -822,7 +841,6 @@ def normalize_webhook_payload(payload: dict[str, Any], config: Config) -> dict[s
     alerta_payload: dict[str, Any] = {
         "environment": config.alerta_environment,
         "service": list(config.alerta_service),
-        "customer": resolve_customer(location),
         "origin": hostname,
         "resource": resource,
         "event": event,
@@ -926,7 +944,7 @@ class ObserviumAlertaBridge:
                 "sysName": _upper_name(device.get("sysName")),
                 "status": status,
                 "status_type": status_type,
-                "location": _clean_str(device.get("location")),
+                "location": clean_location(device.get("location")),
                 "hardware": _clean_str(device.get("hardware")),
                 "os": _clean_str(device.get("os")),
                 "version": _clean_str(device.get("version")),
@@ -1079,14 +1097,17 @@ class ObserviumAlertaBridge:
         port_state: dict[str, Any] = state.setdefault("ports", {})
         util_state: dict[str, Any] = state.setdefault("utilization", {})
 
+        up_devices_by_hostname = _index_devices_by_hostname(up_devices_by_id)
+
         for port in ports:
             device_id = _clean_str(port.get("device_id"))
             port_id = _clean_str(port.get("port_id"))
-            if not device_id or not port_id:
+            if not port_id or (not device_id and not _clean_str(port.get("hostname"))):
                 continue
-            device = up_devices_by_id.get(device_id)
+            device = _lookup_device(up_devices_by_id, up_devices_by_hostname, device_id, port.get("hostname"))
             if device is None:
                 continue
+            device_id = _clean_str(device.get("device_id")) or device_id
             if not _port_matches_filters(port, include_re, ignore_re):
                 continue
 
@@ -1251,14 +1272,17 @@ class ObserviumAlertaBridge:
             result.errors.append(err)
             return
 
+        up_devices_by_hostname = _index_devices_by_hostname(up_devices_by_id)
+
         # Processors (CPU)
         proc_state: dict[str, Any] = state.setdefault("processors", {})
         for proc in health.get("processors", []):
             device_id = _clean_str(proc.get("device_id"))
             proc_id = _clean_str(proc.get("processor_id"))
-            device = up_devices_by_id.get(device_id)
+            device = _lookup_device(up_devices_by_id, up_devices_by_hostname, device_id, proc.get("hostname"))
             if not device or not proc_id:
                 continue
+            device_id = _clean_str(device.get("device_id")) or device_id
             result.processors_checked += 1
             key = f"{device_id}:{proc_id}"
             usage_pct = float(proc.get("usage_pct") or 0.0)
@@ -1305,9 +1329,10 @@ class ObserviumAlertaBridge:
         for mem in health.get("mempools", []):
             device_id = _clean_str(mem.get("device_id"))
             mem_id = _clean_str(mem.get("mempool_id"))
-            device = up_devices_by_id.get(device_id)
+            device = _lookup_device(up_devices_by_id, up_devices_by_hostname, device_id, mem.get("hostname"))
             if not device or not mem_id:
                 continue
+            device_id = _clean_str(device.get("device_id")) or device_id
             result.mempools_checked += 1
             key = f"{device_id}:{mem_id}"
             usage_pct = float(mem.get("usage_pct") or 0.0)
@@ -1354,9 +1379,10 @@ class ObserviumAlertaBridge:
         for sensor in health.get("sensors", []):
             device_id = _clean_str(sensor.get("device_id"))
             sensor_id = _clean_str(sensor.get("sensor_id"))
-            device = up_devices_by_id.get(device_id)
+            device = _lookup_device(up_devices_by_id, up_devices_by_hostname, device_id, sensor.get("hostname"))
             if not device or not sensor_id:
                 continue
+            device_id = _clean_str(device.get("device_id")) or device_id
             sensor_class = _clean_str(sensor.get("sensor_class")).lower()
             raw_state = _clean_str(sensor.get("state")).lower()
             # Skip non-fault 'age' sensors (e.g., "Configuration Running Last Changed") unless flagged
@@ -1434,6 +1460,8 @@ class ObserviumAlertaBridge:
         # On first run with empty eventlog state, seed existing entries silently to avoid history flood
         seed_only = is_bootstrap or len(event_state) == 0
 
+        devices_by_hostname = _index_devices_by_hostname(devices_by_id)
+
         for entry in entries:
             event_id = _clean_str(entry.get("event_id"))
             if not event_id:
@@ -1454,7 +1482,12 @@ class ObserviumAlertaBridge:
                 event_state[event_id] = {"seen_at": now, "forwarded": False}
                 continue
 
-            device = devices_by_id.get(_clean_str(entry.get("device_id")))
+            device = _lookup_device(
+                devices_by_id,
+                devices_by_hostname,
+                _clean_str(entry.get("device_id")),
+                entry.get("hostname"),
+            )
             payload = _build_eventlog_alert_payload(entry, device, config=self.config)
             try:
                 self.alerta.send_alert(payload)
@@ -1512,6 +1545,7 @@ class ObserviumAlertaBridge:
             return
 
         alert_state: dict[str, Any] = state.setdefault("alerts", {})
+        devices_by_hostname = _index_devices_by_hostname(devices_by_id)
         active_ids: set[str] = set()
 
         for entry in raw_alerts:
@@ -1527,7 +1561,7 @@ class ObserviumAlertaBridge:
                 continue
 
             device_id = _clean_str(entry.get("device_id"))
-            device = devices_by_id.get(device_id)
+            device = _lookup_device(devices_by_id, devices_by_hostname, device_id, entry.get("hostname"))
             payload = _build_observium_alert_payload(
                 entry,
                 device,
@@ -1544,7 +1578,7 @@ class ObserviumAlertaBridge:
                     "hostname": payload["origin"],
                     "resource": payload["resource"],
                     "event": payload["event"],
-                    "location": _clean_str((device or {}).get("location") or entry.get("location")),
+                    "location": clean_location((device or {}).get("location")) or clean_location(entry.get("location")),
                     "last_seen_at": now,
                 }
             except AlertaClientError as exc:
@@ -1556,7 +1590,12 @@ class ObserviumAlertaBridge:
             if stale_id in active_ids:
                 continue
             prev = alert_state[stale_id]
-            device = devices_by_id.get(_clean_str(prev.get("device_id")))
+            device = _lookup_device(
+                devices_by_id,
+                devices_by_hostname,
+                _clean_str(prev.get("device_id")),
+                prev.get("hostname"),
+            )
             payload = _build_observium_alert_payload(
                 {
                     "alert_table_id": stale_id,

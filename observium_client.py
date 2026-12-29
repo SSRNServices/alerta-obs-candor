@@ -80,6 +80,9 @@ def _request_with_retry(
     raise ObserviumClientError(f"Request to {method} {url} failed after {max_retries + 1} attempts: {last_error}")
 
 
+UNKNOWN_LOCATION_VALUES = {"", "unknown", "none", "n/a", "na", "null", "unset", "-"}
+
+
 def _upper_hostname(raw: Any) -> str:
     """Standardize device hostnames and sysNames to stripped ALL CAPS."""
     if raw is None:
@@ -87,11 +90,23 @@ def _upper_hostname(raw: Any) -> str:
     return str(raw).strip().upper()
 
 
+def clean_location(raw: Any) -> str:
+    """Return a trimmed Observium location string, ignoring empty/placeholder values."""
+    if raw is None:
+        return ""
+    loc = str(raw).strip()
+    if not loc or loc.lower() in UNKNOWN_LOCATION_VALUES:
+        return ""
+    return loc
+
+
 def _normalize_record_names(item: dict[str, Any]) -> dict[str, Any]:
     if item.get("hostname") not in (None, ""):
         item["hostname"] = _upper_hostname(item["hostname"])
     if item.get("sysName") not in (None, ""):
         item["sysName"] = _upper_hostname(item["sysName"])
+    if "location" in item:
+        item["location"] = clean_location(item.get("location"))
     return item
 
 
@@ -256,7 +271,7 @@ def parse_devices_html(page_html: str) -> list[dict[str, Any]]:
         if len(tds) > 2:
             c2_lines = _cell_lines(tds[2])
             if len(c2_lines) > 1:
-                location = c2_lines[1]
+                location = clean_location(c2_lines[1])
 
         os_icon_match = _OS_ICON_RE.search(tds[1]) if len(tds) > 1 else None
         os_name = os_icon_match.group(1).lower() if os_icon_match else ""
@@ -630,6 +645,7 @@ class ObserviumClient:
         self._use_html_devices = False
         self._use_html_ports = False
         self._device_cache: dict[str, dict[str, Any]] = {}
+        self._device_by_hostname: dict[str, dict[str, Any]] = {}
         self.session = session or requests.Session()
         self.session.auth = (username, password)
         self.session.headers.setdefault("Accept", "application/json")
@@ -701,10 +717,38 @@ class ObserviumClient:
     def get_cached_device(self, device_id: str | int) -> dict[str, Any] | None:
         return self._device_cache.get(str(device_id))
 
+    def get_cached_device_by_hostname(self, hostname: str) -> dict[str, Any] | None:
+        key = str(hostname or "").strip().lower()
+        if not key:
+            return None
+        return self._device_by_hostname.get(key)
+
+    def get_device_location(
+        self,
+        *,
+        device_id: str | int | None = None,
+        hostname: str | None = None,
+    ) -> str:
+        device: dict[str, Any] | None = None
+        if device_id not in (None, ""):
+            device = self.get_cached_device(device_id)  # type: ignore[arg-type]
+        if device is None and hostname:
+            device = self.get_cached_device_by_hostname(hostname)
+        if device is None:
+            return ""
+        return clean_location(device.get("location"))
+
     def _update_device_cache(self, devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
         self._device_cache = {
             str(d["device_id"]): d for d in devices if d.get("device_id") not in (None, "")
         }
+        by_host: dict[str, dict[str, Any]] = {}
+        for d in devices:
+            for field in ("hostname", "sysName"):
+                name = str(d.get(field) or "").strip().lower()
+                if name:
+                    by_host[name] = d
+        self._device_by_hostname = by_host
         return devices
 
     def fetch_devices(self) -> list[dict[str, Any]]:

@@ -67,9 +67,16 @@
 
   if (typeof MutationObserver !== 'undefined') {
     var observer = new MutationObserver(markClickableTags);
-    document.addEventListener('DOMContentLoaded', function () {
+    var init = function () {
       markClickableTags();
-      observer.observe(document.body, { childList: true, subtree: true });
-    });
+      if (document.body) {
+        observer.observe(document.body, { childList: true, subtree: true });
+      }
+    };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
   }
 })();

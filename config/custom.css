@@ -205,16 +205,19 @@ div.action-buttons .v-btn--icon,
 
 /* Clickable Observium location tag pills in Tags column */
 .alert-table span.label.obs-tag-pill {
-  cursor: pointer !important;
-  background-color: #37474F !important;
-  color: #FFFFFF !important;
-  font-weight: 600 !important;
-  border-radius: 4px !important;
+  display: inline-block !important;
   padding: 2px 8px !important;
-  transition: background-color 0.12s ease, transform 0.12s ease !important;
+  margin: 1px 3px 1px 0 !important;
+  border-radius: 4px !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  background-color: #475569 !important;
+  color: #FFFFFF !important;
+  cursor: pointer !important;
+  transition: background-color 0.12s ease !important;
 }
 
 .alert-table span.label.obs-tag-pill:hover {
-  background-color: #1565C0 !important;
+  background-color: #1E40AF !important;
   text-decoration: underline !important;
 }
