@@ -1118,3 +1118,59 @@ def test_future_mixed_case_device_is_uppercased(tmp_path: Path) -> None:
     assert p["attributes"]["sysName"] == "NEW-BRANCH-SW-01"
 
 
+def test_parse_devices_html_no_cross_row_location_leakage(tmp_path: Path) -> None:
+    sample_html = """
+    <table>
+      <tr class="error" onclick="openLink('device/device=14/')" style="cursor: pointer;">
+        <td class="state-marker"></td>
+        <td><img src="https://obs.ssrnservices.in/images/os/huawei.svg" /></td>
+        <td><span class="entity-title"><a href="device/device=14/" class="entity-popup text-nowrap" data-eid="14" data-etype="device">10g-noida-sec-22</a></span><br />Delhi NCR</td>
+        <td><span>15</span></td>
+        <td>YunShan OS V600R022<br />CloudEngine S5735</td>
+        <td>Down (SNMP) 10m<br />10g-noida-sec-22</td>
+      </tr>
+      <tr class="error" onclick="openLink('device/device=15/')" style="cursor: pointer;">
+        <td class="state-marker"></td>
+        <td><img src="https://obs.ssrnservices.in/images/os/huawei.svg" /></td>
+        <td><span class="entity-title"><a href="device/device=15/" class="entity-popup text-nowrap" data-eid="15" data-etype="device">10g-safdargunj-pop</a></span><small>South Delhi</small></td>
+        <td><span>12</span></td>
+        <td>YunShan OS V600R022<br />CloudEngine S5735</td>
+        <td>Down (SNMP) 10m<br />10g-safdargunj-pop</td>
+      </tr>
+      <tr class="error" onclick="openLink('device/device=99/')" style="cursor: pointer;">
+        <td class="state-marker"></td>
+        <td><img src="https://obs.ssrnservices.in/images/os/cisco.svg" /></td>
+        <td><span class="entity-title"><a href="device/device=99/" class="entity-popup text-nowrap" data-eid="99" data-etype="device">40g-unconfigured-sw</a></span><br /></td>
+        <td><span>8</span></td>
+        <td>Cisco IOS 15.2<br />WS-C2960X</td>
+        <td>Down (SNMP) 10m<br />40g-unconfigured-sw</td>
+      </tr>
+    </table>
+    """
+    parsed = parse_devices_html(sample_html)
+    assert [(d["hostname"], d["location"]) for d in parsed] == [
+        ("10G-NOIDA-SEC-22", "Delhi NCR"),
+        ("10G-SAFDARGUNJ-POP", "South Delhi"),
+        ("40G-UNCONFIGURED-SW", ""),
+    ]
+
+    cfg = _make_config(tmp_path)
+    obs, alerta = _make_mock_clients()
+    obs.fetch_devices.return_value = parsed
+    bridge = ObserviumAlertaBridge(cfg, obs, alerta, StateStore(cfg.state_file))
+    res = bridge.run_cycle()
+    assert res.alerts_sent == 3
+
+    by_host = {call[0][0]["origin"]: call[0][0] for call in alerta.send_alert.call_args_list}
+    assert by_host["10G-NOIDA-SEC-22"]["tags"] == ["Delhi NCR"]
+    assert by_host["10G-NOIDA-SEC-22"]["attributes"]["location"] == "Delhi NCR"
+    assert by_host["10G-SAFDARGUNJ-POP"]["tags"] == ["South Delhi"]
+    assert by_host["10G-SAFDARGUNJ-POP"]["attributes"]["location"] == "South Delhi"
+    assert by_host["40G-UNCONFIGURED-SW"]["tags"] == []
+    assert "location" not in by_host["40G-UNCONFIGURED-SW"]["attributes"]
+    for payload in by_host.values():
+        assert "customer" not in payload
+        assert "Beijing China" not in payload["tags"]
+
+
+

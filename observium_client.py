@@ -163,6 +163,7 @@ _OS_ICON_RE = re.compile(r"/images/os/([a-z0-9._-]+)\.(?:svg|png|gif)", re.IGNOR
 _DOWN_STATUS_RE = re.compile(r"Down\s*\(([^)]+)\)\s*(.*)", re.IGNORECASE)
 _TAG_RE = re.compile(r"<(?!br\b)[^>]+>", re.IGNORECASE)
 _BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_LOC_BREAK_RE = re.compile(r"<(?:br\s*/?|/?(?:small|div|p)\b[^>]*)>", re.IGNORECASE)
 _TOOLTIP_RE = re.compile(r'data-tooltip="[^"]*"', re.IGNORECASE)
 _BAR_WIDTH_RE = re.compile(r'<div[^>]*class="bar"[^>]*style="[^"]*width:\s*([0-9]+(?:\.[0-9]+)?)\s*%', re.IGNORECASE)
 _RATE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([kmgte]?bps)", re.IGNORECASE)
@@ -251,6 +252,17 @@ def _extract_percbar_used_pct(raw_html: str) -> float | None:
     return parse_pct(_strip_tags(cleaned))
 
 
+def _extract_row_location(row_td: str) -> str:
+    """Extract location strictly from secondary line(s) within a single device table cell."""
+    normalized = _LOC_BREAK_RE.sub("\n", row_td)
+    without_tags = _TAG_RE.sub("", normalized)
+    unescaped = html.unescape(without_tags)
+    lines = [" ".join(line.split()) for line in unescaped.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return ""
+    return clean_location(lines[1])
+
+
 def parse_devices_html(page_html: str) -> list[dict[str, Any]]:
     """Parse Observium CE /devices/format=detail/ HTML table into device dicts."""
     devices: list[dict[str, Any]] = []
@@ -269,9 +281,8 @@ def parse_devices_html(page_html: str) -> list[dict[str, Any]]:
         hostname = _upper_hostname(html.unescape(name_match.group(1))) if name_match else f"DEVICE-{device_id}"
         location = ""
         if len(tds) > 2:
-            c2_lines = _cell_lines(tds[2])
-            if len(c2_lines) > 1:
-                location = clean_location(c2_lines[1])
+            row_td = tds[2]
+            location = _extract_row_location(row_td)
 
         os_icon_match = _OS_ICON_RE.search(tds[1]) if len(tds) > 1 else None
         os_name = os_icon_match.group(1).lower() if os_icon_match else ""
