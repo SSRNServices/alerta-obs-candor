@@ -3,12 +3,18 @@
  */
 (function () {
   var INCIDENT_ICON_SVG =
-    '<svg class="obs-incident-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-2"/>' +
-    '<rect x="4" y="2" width="12" height="16" rx="2" fill="currentColor" fill-opacity="0.12"/>' +
-    '<line x1="7.5" y1="7" x2="12.5" y2="7"/>' +
-    '<line x1="7.5" y1="10.5" x2="12.5" y2="10.5"/>' +
-    '<circle cx="10" cy="14" r="0.9" fill="currentColor" stroke="none"/>' +
+    '<svg class="obs-incident-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">' +
+    '<rect x="3" y="3" width="18" height="18" rx="0.8"/>' +
+    '<line x1="12" y1="1.1" x2="12" y2="3"/>' +
+    '<line x1="12" y1="21" x2="12" y2="22.9"/>' +
+    '<line x1="1.1" y1="12" x2="3" y2="12"/>' +
+    '<line x1="21" y1="12" x2="22.9" y2="12"/>' +
+    '<line x1="3" y1="3" x2="1.6" y2="1.6"/>' +
+    '<line x1="21" y1="3" x2="22.4" y2="1.6"/>' +
+    '<line x1="3" y1="21" x2="1.6" y2="22.4"/>' +
+    '<line x1="21" y1="21" x2="22.4" y2="22.4"/>' +
+    '<rect x="6.5" y="6.5" width="7.2" height="7.2" rx="0.4"/>' +
+    '<rect x="10.3" y="10.3" width="7.2" height="7.2" rx="0.4"/>' +
     '</svg>';
 
   var state = {
@@ -79,6 +85,18 @@
       minute: '2-digit',
       second: '2-digit'
     });
+  }
+
+  function shortTimeAgo(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var sec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+    if (sec < 60) return sec + ' sec. ago';
+    if (sec < 3600) return Math.floor(sec / 60) + ' min. ago';
+    if (sec < 86400) return Math.floor(sec / 3600) + ' hr. ago';
+    var days = Math.floor(sec / 86400);
+    return days === 1 ? '1 day ago' : days + ' days ago';
   }
 
   function timeAgo(iso) {
@@ -485,46 +503,64 @@
 
   /* ---------- Left Navigation Sidebar ---------- */
 
+  function findNavChild(list, slug) {
+    var re = new RegExp('\\b' + slug + '\\b', 'i');
+    var children = list.children;
+    for (var i = 0; i < children.length; i++) {
+      var el = children[i];
+      if (el.classList && el.classList.contains('obs-nav-incidents-item')) continue;
+      var anchor = el.matches && el.matches('a[href]') ? el : (el.querySelector && el.querySelector('a[href]'));
+      var href = anchor ? String(anchor.getAttribute('href') || '').toLowerCase() : '';
+      if (href === '/' + slug || href.indexOf('/' + slug + '?') === 0 || href.indexOf('#/' + slug) >= 0) {
+        return el;
+      }
+      var titleEl = el.querySelector ? el.querySelector('.v-list__tile__title') : null;
+      var titleText = titleEl ? (titleEl.textContent || '').trim() : '';
+      if (titleText && re.test(titleText)) return el;
+    }
+    return null;
+  }
+
   function injectSidebarLink() {
     var drawer = document.querySelector('aside.v-navigation-drawer, .v-navigation-drawer');
     if (!drawer) return;
     var list = drawer.querySelector('.v-list');
     if (!list) return;
 
-    var existing = list.querySelector('.obs-nav-incidents-item');
     var isActive = parseIncidentsRoute().view !== 'native';
-    if (existing) {
-      existing.classList.toggle('obs-active', isActive);
-      return;
+    var item = list.querySelector('.obs-nav-incidents-item');
+    if (!item) {
+      item = document.createElement('div');
+      item.setAttribute('role', 'listitem');
+      item.className = 'obs-nav-incidents-item' + (isActive ? ' obs-active' : '');
+      item.innerHTML =
+        '<a class="v-list__tile v-list__tile--link" href="/incidents">' +
+        '  <div class="v-list__tile__action">' + INCIDENT_ICON_SVG + '</div>' +
+        '  <div class="v-list__tile__content"><div class="v-list__tile__title">Incidents</div></div>' +
+        '</a>';
+      item.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        navigateTo('/incidents');
+      });
+    } else {
+      item.classList.toggle('obs-active', isActive);
     }
 
-    var item = document.createElement('div');
-    item.className = 'obs-nav-incidents-item' + (isActive ? ' obs-active' : '');
-    item.innerHTML =
-      '<a role="listitem" class="v-list__tile v-list__tile--link" href="/incidents">' +
-      '  <div class="v-list__tile__action">' + INCIDENT_ICON_SVG + '</div>' +
-      '  <div class="v-list__tile__content"><div class="v-list__tile__title">Incidents</div></div>' +
-      '</a>';
-
-    item.addEventListener('click', function (ev) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      navigateTo('/incidents');
-    });
-
-    // Place directly below Alerts nav item
-    var children = list.children;
-    var inserted = false;
-    for (var i = 0; i < children.length; i++) {
-      var txt = (children[i].textContent || '').trim().toLowerCase();
-      if (txt === 'alerts' || txt.indexOf('alerts') === 0) {
-        if (children[i].nextSibling) list.insertBefore(item, children[i].nextSibling);
-        else list.appendChild(item);
-        inserted = true;
-        break;
+    // Enforce exact order: Alerts -> Incidents -> Heartbeats -> Groups -> Blackouts -> Permissions -> API Keys -> Reports
+    var alertsEl = findNavChild(list, 'alerts');
+    var heartbeatsEl = findNavChild(list, 'heartbeats');
+    if (alertsEl) {
+      if (alertsEl.nextElementSibling !== item) {
+        list.insertBefore(item, alertsEl.nextSibling);
       }
+    } else if (heartbeatsEl) {
+      if (heartbeatsEl.previousElementSibling !== item) {
+        list.insertBefore(item, heartbeatsEl);
+      }
+    } else if (!item.parentNode) {
+      list.appendChild(item);
     }
-    if (!inserted) list.insertBefore(item, list.firstChild);
   }
 
   /* ---------- Shared Incident Helpers ---------- */
@@ -1026,8 +1062,15 @@
       '        </div>' +
       '      </div>' +
       '      <div class="obs-field-row">' +
-      '        <label>Tags <span class="obs-muted">(comma-separated, e.g. sa, nsa)</span></label>' +
-      '        <input type="text" id="obs-m-tags" class="obs-input" placeholder="sa, nsa" />' +
+      '        <label>Individual Incident Tag(s)</label>' +
+      '        <div class="obs-tag-combobox" id="obs-m-tag-box">' +
+      '          <div class="obs-tag-chips-wrap" id="obs-m-tag-chips"></div>' +
+      '          <div class="obs-tag-input-line">' +
+      '            <input type="text" id="obs-m-tag-input" placeholder="Type tag (e.g. nsa, sa) and press Enter..." />' +
+      '            <button type="button" class="obs-btn obs-btn-sm obs-btn-outline" id="obs-m-tag-add">+ Add</button>' +
+      '          </div>' +
+      '        </div>' +
+      '        <div class="obs-tag-suggestions" id="obs-m-tag-sugs"><span class="obs-tag-sug-label">Quick pick / existing:</span></div>' +
       '      </div>' +
       '      <div class="obs-field-row">' +
       '        <label>Initial Note <span class="obs-muted">(optional)</span></label>' +
@@ -1046,7 +1089,8 @@
       '    </div>' +
       (alertRefs.length
         ? '<div class="obs-checkbox-group">' +
-          '  <label class="obs-check-label"><input type="checkbox" id="obs-m-ackall" /><span>Ack all selected alerts at once</span></label>' +
+          '  <label class="obs-check-label"><input type="checkbox" id="obs-m-ackall" /><span>Acknowledge selected alerts</span></label>' +
+          '  <label class="obs-check-label"><input type="checkbox" id="obs-m-synctags" checked /><span>Sync incident tag(s) to linked alerts</span></label>' +
           '  <label class="obs-check-label"><input type="checkbox" id="obs-m-propnote" checked /><span>Also post note to linked alerts in Alerta</span></label>' +
           '</div>'
         : '') +
@@ -1063,6 +1107,75 @@
     var submitBtn = overlay.querySelector('#obs-m-submit');
     var listEl = overlay.querySelector('#obs-m-existing-list');
     var searchEl = overlay.querySelector('#obs-m-search');
+
+    // Interactive individual incident tag state
+    var modalTags = [];
+    var availableTags = ['sa', 'nsa'];
+    var tagChipsEl = overlay.querySelector('#obs-m-tag-chips');
+    var tagInputEl = overlay.querySelector('#obs-m-tag-input');
+    var tagSugsEl = overlay.querySelector('#obs-m-tag-sugs');
+
+    function hasTag(tag) {
+      var k = String(tag || '').toLowerCase();
+      return modalTags.some(function (t) { return t.toLowerCase() === k; });
+    }
+
+    function addModalTag(raw) {
+      parseTagsInput(raw).forEach(function (t) {
+        if (!hasTag(t)) modalTags.push(t);
+        if (!availableTags.some(function (x) { return x.toLowerCase() === t.toLowerCase(); })) availableTags.push(t);
+      });
+      renderModalTags();
+    }
+
+    function removeModalTag(tag) {
+      modalTags = modalTags.filter(function (t) { return t !== tag; });
+      renderModalTags();
+    }
+
+    function renderModalTags() {
+      if (tagChipsEl) {
+        tagChipsEl.innerHTML = modalTags.map(function (t) {
+          return '<span class="obs-tag-chip">' + escapeHtml(t) + '<button type="button" data-m-rmtag="' + escapeHtml(t) + '" title="Remove tag">&times;</button></span>';
+        }).join('');
+      }
+      if (tagSugsEl) {
+        tagSugsEl.innerHTML = '<span class="obs-tag-sug-label">Quick pick / existing:</span>' + availableTags.slice(0, 16).map(function (t) {
+          return '<button type="button" class="obs-tag-sug-btn' + (hasTag(t) ? ' active' : '') + '" data-m-sugtag="' + escapeHtml(t) + '">' + escapeHtml(t) + '</button>';
+        }).join('');
+      }
+    }
+
+    renderModalTags();
+    apiFetch('/api/incidents/tags').then(function (data) {
+      var fetchedTags = Array.isArray(data.tags) ? data.tags : [];
+      fetchedTags.forEach(function (t) {
+        if (t && !availableTags.some(function (x) { return x.toLowerCase() === String(t).toLowerCase(); })) {
+          availableTags.push(String(t));
+        }
+      });
+      renderModalTags();
+    }).catch(function () { /* keep sa/nsa defaults */ });
+
+    if (tagInputEl) {
+      tagInputEl.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ',') {
+          ev.preventDefault();
+          var v = tagInputEl.value;
+          tagInputEl.value = '';
+          addModalTag(v);
+        }
+      });
+    }
+    var tagAddBtn = overlay.querySelector('#obs-m-tag-add');
+    if (tagAddBtn && tagInputEl) {
+      tagAddBtn.addEventListener('click', function () {
+        var v = tagInputEl.value;
+        tagInputEl.value = '';
+        addModalTag(v);
+        tagInputEl.focus();
+      });
+    }
 
     function setErr(msg) {
       errEl.hidden = !msg;
@@ -1118,6 +1231,15 @@
 
     overlay.addEventListener('click', function (ev) {
       if (ev.target === overlay || ev.target.closest('[data-m-act="close"]')) { closeModal(); return; }
+      var rmTagBtn = ev.target.closest('[data-m-rmtag]');
+      if (rmTagBtn) { removeModalTag(rmTagBtn.getAttribute('data-m-rmtag')); return; }
+      var sugTagBtn = ev.target.closest('[data-m-sugtag]');
+      if (sugTagBtn) {
+        var st = sugTagBtn.getAttribute('data-m-sugtag');
+        if (hasTag(st)) removeModalTag(st);
+        else addModalTag(st);
+        return;
+      }
       var tb = ev.target.closest('.obs-tab');
       if (tb) {
         mode = tb.getAttribute('data-tab');
@@ -1134,15 +1256,21 @@
     submitBtn.addEventListener('click', function () {
       setErr('');
       var ackAllEl = overlay.querySelector('#obs-m-ackall');
+      var syncTagsEl = overlay.querySelector('#obs-m-synctags');
       var propEl = overlay.querySelector('#obs-m-propnote');
       var ackAll = ackAllEl ? Boolean(ackAllEl.checked) : false;
+      var syncTags = syncTagsEl ? Boolean(syncTagsEl.checked) : false;
       var propNote = propEl ? Boolean(propEl.checked) : true;
 
       if (mode === 'new') {
+        if (tagInputEl && tagInputEl.value.trim()) {
+          addModalTag(tagInputEl.value);
+          tagInputEl.value = '';
+        }
         var title = (overlay.querySelector('#obs-m-title').value || '').trim();
         var assignee = (overlay.querySelector('#obs-m-owner').value || '').trim();
         var externalId = (overlay.querySelector('#obs-m-extid').value || '').trim();
-        var tags = parseTagsInput(overlay.querySelector('#obs-m-tags').value || '');
+        var tags = modalTags.slice();
         var note = (overlay.querySelector('#obs-m-note').value || '').trim();
         if (!title && !alertRefs.length) { setErr('Please enter an incident title.'); return; }
         submitBtn.disabled = true;
@@ -1150,7 +1278,7 @@
 
         apiFetch('/api/incidents', {
           method: 'POST',
-          body: { title: title, assignee: assignee, external_id: externalId, tags: tags, note: note, ackAll: ackAll, propagateNote: propNote, alerts: alertRefs }
+          body: { title: title, assignee: assignee, external_id: externalId, tags: tags, syncTags: syncTags, note: note, ackAll: ackAll, propagateNote: propNote, alerts: alertRefs }
         }).then(function (resp) {
           var inc = resp.incident;
           state.incidentsById[inc.id] = inc;
@@ -1337,7 +1465,14 @@
           var tagsHtml = (inc.tags || []).map(function (t) { return '<span class="obs-tag-chip">' + escapeHtml(t) + '</span>'; }).join('');
           var noteHtml = '';
           if (inc.latestNote && inc.latestNote.text) {
-            noteHtml = '<div class="obs-inline-note"><strong>' + escapeHtml(inc.latestNote.user || 'operator') + ':</strong> ' + escapeHtml(inc.latestNote.text) + '</div>';
+            var ago = shortTimeAgo(inc.latestNote.timestamp || inc.latestNote.createdAt);
+            noteHtml =
+              '<div class="obs-inline-note"><strong>' +
+              escapeHtml(inc.latestNote.user || 'operator') +
+              ':</strong> ' +
+              escapeHtml(inc.latestNote.text) +
+              (ago ? ' <span class="obs-note-ago">(' + escapeHtml(ago) + ')</span>' : '') +
+              '</div>';
           }
           var ackBtn = st === 'ack'
             ? '<button type="button" class="obs-act-icon-btn" data-row-act="unack" data-id="' + escapeHtml(inc.id) + '" title="Unack">&#x21a9;</button>'
@@ -1351,7 +1486,7 @@
             '  <td>' + escapeHtml(formatDateTime(inc.updatedAt)) + '</td>' +
             '  <td class="obs-col-title">' +
             '    <div class="obs-title-top"><span class="obs-short-code">' + escapeHtml(shortId(inc.id)) + '</span><span class="obs-title-text">' + escapeHtml(inc.title) + '</span></div>' +
-            (tagsHtml ? '<div class="obs-tags-row">' + tagsHtml + '</div>' : '') +
+            (tagsHtml ? '<div class="obs-tags-row"><span class="obs-tags-label">Tags:</span>' + tagsHtml + '</div>' : '') +
             noteHtml +
             '  </td>' +
             '  <td><span class="obs-alerts-count-pill">' + inc.alertCount + ' alert' + (inc.alertCount === 1 ? '' : 's') + '</span></td>' +
@@ -1471,6 +1606,7 @@
         '<div class="obs-detail-header-block">' +
         '  <div class="obs-detail-head-top">' +
         '    <div class="obs-detail-title-line">' +
+        '      <span class="obs-detail-inc-icon">' + INCIDENT_ICON_SVG + '</span>' +
         '      <span class="obs-short-code" style="font-size:13px;">' + escapeHtml(shortId(inc.id)) + '</span>' +
         '      <h2>' + escapeHtml(inc.title) + '</h2>' +
         '      <span class="obs-status-badge obs-status-' + escapeHtml(st) + '">' + escapeHtml(st) + '</span>' +

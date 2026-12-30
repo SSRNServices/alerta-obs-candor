@@ -365,9 +365,115 @@ table.obs-inc-table tbody td.obs-col-title {
 
 .obs-tags-row {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 5px;
+}
+
+.obs-tags-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748B;
+  margin-right: 1px;
+}
+
+.obs-note-ago {
+  color: #64748B;
+  font-size: 11px;
+  font-weight: 400;
+  margin-left: 3px;
+}
+
+/* Modal interactive tag creator / combobox */
+.obs-tag-combobox {
+  border: 1px solid #CBD5E1;
+  border-radius: 5px;
+  padding: 6px 8px;
+  background: #FFFFFF;
+}
+
+.obs-tag-combobox:focus-within {
+  border-color: #1976D2;
+  box-shadow: 0 0 0 2px rgba(25, 118, 210, 0.14);
+}
+
+.obs-tag-chips-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.obs-tag-chips-wrap:empty {
+  display: none;
+}
+
+.obs-tag-input-line {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.obs-tag-input-line input {
+  flex: 1;
+  border: none;
+  outline: none;
+  font-size: 13px;
+  padding: 3px 2px;
+  color: #0F172A;
+  background: transparent;
+}
+
+.obs-tag-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
-  margin-top: 4px;
+  margin-top: 6px;
+}
+
+.obs-tag-sug-label {
+  font-size: 11px;
+  color: #64748B;
+  margin-right: 2px;
+}
+
+.obs-tag-sug-btn {
+  padding: 2px 7px;
+  border: 1px solid #CBD5E1;
+  border-radius: 999px;
+  background: #F8FAFC;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.obs-tag-sug-btn:hover {
+  background: #E3F2FD;
+  border-color: #64B5F6;
+  color: #1565C0;
+}
+
+.obs-tag-sug-btn.active {
+  background: #1976D2;
+  border-color: #1976D2;
+  color: #FFFFFF;
+}
+
+.obs-detail-inc-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #1565C0;
+}
+
+.obs-detail-inc-icon .obs-incident-svg {
+  width: 24px;
+  height: 24px;
 }
 
 .obs-tag-chip {

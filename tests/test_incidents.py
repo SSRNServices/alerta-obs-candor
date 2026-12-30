@@ -48,6 +48,7 @@ def _mock_alerta(identity: str = "noc@ssrnservices.in") -> MagicMock:
     alerta = MagicMock(spec=AlertaClient)
     alerta.verify_auth.return_value = (True, identity)
     alerta.update_alert_attributes.return_value = {"status": "ok"}
+    alerta.tag_alert.return_value = {"status": "ok"}
     alerta.perform_alert_action.return_value = {"status": "ok"}
     alerta.add_alert_note.return_value = {"status": "ok"}
     alerta.get_alert.return_value = {}
@@ -168,6 +169,7 @@ def test_incidents_full_excitel_uuid_lifecycle(tmp_path: Path) -> None:
             "assignee": "Dagar Ventures (OH)-Delhi",
             "external_id": "4356",
             "tags": ["sa", "fiber"],
+            "syncTags": True,
             "note": "Fiber splicing dispatched",
             "ackAll": True,
             "propagateNote": True,
@@ -213,11 +215,16 @@ def test_incidents_full_excitel_uuid_lifecycle(tmp_path: Path) -> None:
     assert inc["alertCount"] == 2
     assert resp.json()["linked"] == 2
     assert resp.json()["acked"] == 2
+    assert alerta.tag_alert.call_count == 2
 
-    # 2. Short-ID prefix resolution on GET /api/incidents/<shortId>
+    # 2. Short-ID prefix resolution on GET /api/incidents/<shortId> and /api/incidents/tags
     short_resp = client.get(f"/api/incidents/{inc['shortId']}", headers=headers)
     assert short_resp.status_code == 200
     assert short_resp.json()["incident"]["id"] == iid
+
+    tags_resp = client.get("/api/incidents/tags", headers=headers)
+    assert tags_resp.status_code == 200
+    assert tags_resp.json()["tags"] == ["fiber", "sa"]
 
     # 3. Owners endpoint & owner/tag filter
     owners_resp = client.get("/api/incidents/owners", headers=headers)

@@ -277,6 +277,24 @@ class AlertaClient:
             auth_header=auth_header,
         )
 
+    def tag_alert(
+        self,
+        alert_id: str,
+        tags: list[str],
+        *,
+        auth_header: str | None = None,
+    ) -> dict[str, Any]:
+        cleaned = [str(t).strip() for t in tags if str(t).strip()]
+        if not cleaned:
+            return {"status": "ok"}
+        encoded = quote(alert_id, safe="")
+        return self._request(
+            "PUT",
+            f"/alert/{encoded}/tag",
+            json_body={"tags": cleaned},
+            auth_header=auth_header,
+        )
+
     def perform_alert_action(
         self,
         alert_id: str,

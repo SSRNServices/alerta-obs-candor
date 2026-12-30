@@ -216,6 +216,7 @@ class CreateIncidentRequest(BaseModel):
     external_id: str = ""
     externalId: str = ""
     tags: list[str] | str = Field(default_factory=list)
+    syncTags: bool = False
     note: str = ""
     ackAll: bool = False
     propagateNote: bool = True
@@ -229,6 +230,7 @@ class UpdateIncidentRequest(BaseModel):
     external_id: str | None = None
     externalId: str | None = None
     tags: list[str] | str | None = None
+    syncTags: bool = False
     status: str | None = None
 
 
@@ -236,6 +238,7 @@ class AddAlertsRequest(BaseModel):
     alerts: list[AlertRef] = Field(..., min_length=1)
     note: str = ""
     ackAll: bool = False
+    syncTags: bool = False
     propagateNote: bool = True
 
 
@@ -267,6 +270,7 @@ class IncidentRepository(Protocol):
         limit: int = 200,
     ) -> list[dict[str, Any]]: ...
     def list_owners(self) -> list[str]: ...
+    def list_tags(self) -> list[str]: ...
     def get_incident(self, incident_id: str) -> dict[str, Any] | None: ...
     def get_history(self, incident_id: str) -> list[dict[str, Any]] | None: ...
     def incident_exists(self, incident_id: str) -> bool: ...
@@ -470,6 +474,11 @@ class InMemoryIncidentRepository:
         with self._lock:
             owners = sorted({inc["assignee"].strip() for inc in self._incidents.values() if inc["assignee"].strip()}, key=str.lower)
             return owners
+
+    def list_tags(self) -> list[str]:
+        with self._lock:
+            tags = {t.strip() for inc in self._incidents.values() for t in inc["tags"] if t and t.strip()}
+            return sorted(tags, key=str.lower)
 
     def get_incident(self, incident_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -1022,6 +1031,19 @@ class PostgresIncidentRepository:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT DISTINCT assignee FROM incidents WHERE assignee <> '' ORDER BY assignee ASC"
+                )
+                return [str(r[0]) for r in cur.fetchall() if r[0]]
+
+    def list_tags(self) -> list[str]:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT DISTINCT t
+                    FROM incidents, jsonb_array_elements_text(tags) AS t
+                    WHERE t <> ''
+                    ORDER BY t ASC
+                    """
                 )
                 return [str(r[0]) for r in cur.fetchall() if r[0]]
 
@@ -1678,6 +1700,14 @@ def create_incidents_router(
         owners = _safe(store.list_owners)
         return {"status": "ok", "owners": owners}
 
+    @router.get("/tags")
+    def get_tags(
+        _auth: tuple[str | None, str] = Depends(resolve_auth),
+        store: IncidentRepository = Depends(require_repo),
+    ) -> dict[str, Any]:
+        tags = _safe(store.list_tags)
+        return {"status": "ok", "tags": tags}
+
     @router.get("")
     def list_incidents(
         status_filter: str = Query(default="all", alias="status"),
@@ -1701,7 +1731,8 @@ def create_incidents_router(
         owner_val = assignee.strip() or owner.strip()
         items = _safe(store.list_incidents, statuses=statuses, owner=owner_val, tag=tag, query=q, limit=limit)
         owners = _safe(store.list_owners)
-        return {"status": "ok", "incidents": items, "owners": owners, "total": len(items)}
+        all_tags = _safe(store.list_tags)
+        return {"status": "ok", "incidents": items, "owners": owners, "tags": all_tags, "total": len(items)}
 
     @router.get("/{incident_id}")
     def get_incident(
@@ -1781,6 +1812,11 @@ def create_incidents_router(
             except AlertaClientError as exc:
                 failed.append({"alertId": aid, "step": "attributes", "error": str(exc)})
                 continue
+            if body.syncTags and tags:
+                try:
+                    alerta.tag_alert(aid, tags, auth_header=auth_header)
+                except AlertaClientError as exc:
+                    failed.append({"alertId": aid, "step": "tags", "error": str(exc)})
             if body.ackAll:
                 ack_text = body.note.strip() or f"Acknowledged via incident {short_incident_id(incident_id)}: {title}"
                 try:
@@ -1866,6 +1902,12 @@ def create_incidents_router(
                     alerta.update_alert_attributes(a["id"], attrs_payload, auth_header=auth_header)
                 except AlertaClientError:
                     pass
+        if body.syncTags and new_tags:
+            for a in updated.get("alerts") or []:
+                try:
+                    alerta.tag_alert(a["id"], new_tags, auth_header=auth_header)
+                except AlertaClientError:
+                    pass
 
         return {"status": "ok", "incident": updated}
 
@@ -1899,6 +1941,11 @@ def create_incidents_router(
             except AlertaClientError as exc:
                 failed.append({"alertId": aid, "step": "attributes", "error": str(exc)})
                 continue
+            if body.syncTags and existing.get("tags"):
+                try:
+                    alerta.tag_alert(aid, list(existing["tags"]), auth_header=auth_header)
+                except AlertaClientError as exc:
+                    failed.append({"alertId": aid, "step": "tags", "error": str(exc)})
             if body.ackAll:
                 ack_text = body.note.strip() or f"Acknowledged via incident {short_incident_id(iid)}: {existing['title']}"
                 try:
