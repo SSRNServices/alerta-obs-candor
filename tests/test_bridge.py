@@ -1173,4 +1173,113 @@ def test_parse_devices_html_no_cross_row_location_leakage(tmp_path: Path) -> Non
         assert "Beijing China" not in payload["tags"]
 
 
+def test_parse_dbm_sensors_high_low_breach_and_refresh(tmp_path: Path) -> None:
+    dbm_html = """
+    <table>
+      <tr class="error">
+        <td class="state-marker"></td>
+        <td class="entity"><a href="device/device=21/" data-eid="21" data-etype="device">40g-khora-pop</a></td>
+        <td class="entity"><a href="device/device=21/tab=health/metric=dbm/id=203/" data-eid="203" data-etype="sensor">10GE1/0/1 Rx Power (Syrotech GOXS-BI5312-40D)</a></td>
+        <td><span class="label">Low: -24.00 dBm / High: -3.00 dBm</span></td>
+        <td><a href="device/device=21/tab=health/metric=dbm/id=203/" data-eid="203" data-etype="sensor"><img src="graph.php?id=203" /></a></td>
+        <td><a data-tooltip="2026-12-30 04:01:53">5m ago</a></td>
+        <td><strong><a class="label label-important" data-tooltip="Critical state">alert</a></strong></td>
+        <td><strong><a class="label label-important" data-tooltip="Critical state<br />0.00066W">-1.80dBm</a></strong>
+      </tr>
+      <tr class="error">
+        <td class="state-marker"></td>
+        <td class="entity"><a href="device/device=17/" data-eid="17" data-etype="device">40g-sangam-vihar</a></td>
+        <td class="entity"><a href="device/device=17/tab=health/metric=dbm/id=448/" data-eid="448" data-etype="sensor">10GE1/0/48 Rx Power (OEM GOXP-BI3296-20)</a></td>
+        <td><span class="label">-24dBm (-22dBm) - (-4dBm) -3dBm</span></td>
+        <td><a href="device/device=17/tab=health/metric=dbm/id=448/" data-eid="448" data-etype="sensor"><img src="graph.php?id=448" /></a></td>
+        <td><a data-tooltip="2026-12-30 04:01:53">5m ago</a></td>
+        <td><strong><a class="label label-important" data-tooltip="Critical state">alert</a></strong></td>
+        <td><strong><a class="label label-important" data-tooltip="Critical state<br />1.4E-6W">-28.50dBm</a></strong>
+      </tr>
+      <tr class="error">
+        <td class="state-marker"></td>
+        <td class="entity"><a href="device/device=14/" data-eid="14" data-etype="device">10g-noida-sec-22</a></td>
+        <td class="entity"><a href="device/device=14/tab=health/metric=dbm/id=126/" data-eid="126" data-etype="sensor">XGigabitEthernet0/0/1 Rx Power</a></td>
+        <td><span class="label">-30dBm - (&infin;) -3dBm</span></td>
+        <td><a href="device/device=14/tab=health/metric=dbm/id=126/" data-eid="126" data-etype="sensor"><img src="graph.php?id=126" /></a></td>
+        <td><a data-tooltip="2026-12-30 04:01:53">5m ago</a></td>
+        <td><strong><a class="label label-important" data-tooltip="Critical state">alert</a></strong></td>
+        <td><strong><a class="label label-important" data-tooltip="Critical state">alert</a></strong>
+      </tr>
+    </table>
+    """
+    sensors = parse_sensors_html(dbm_html, default_sensor_class="dbm")
+    assert len(sensors) == 3
+
+    by_id = {s["sensor_id"]: s for s in sensors}
+    assert by_id["203"]["current_value"] == "-1.80 dBm"
+    assert by_id["203"]["limit_high"] == "-3.00 dBm"
+    assert by_id["203"]["breach_direction"] == "High"
+    assert by_id["448"]["current_value"] == "-28.50 dBm"
+    assert by_id["448"]["limit_low"] == "-24.00 dBm"
+    assert by_id["448"]["breach_direction"] == "Low"
+    assert by_id["126"]["current_value"] == ""
+
+    cfg = _make_config(tmp_path, monitor_health=True)
+    obs, alerta = _make_mock_clients()
+    obs.fetch_devices.return_value = [
+        {"device_id": "21", "hostname": "40g-khora-pop", "status": "1", "location": "Delhi NCR", "disabled": "0"},
+        {"device_id": "17", "hostname": "40g-sangam-vihar", "status": "1", "location": "South Delhi", "disabled": "0"},
+        {"device_id": "14", "hostname": "10g-noida-sec-22", "status": "1", "location": "Delhi NCR", "disabled": "0"},
+    ]
+    obs.fetch_health.return_value = {"processors": [], "mempools": [], "sensors": sensors}
+
+    bridge = ObserviumAlertaBridge(cfg, obs, alerta, StateStore(cfg.state_file))
+    res1 = bridge.run_cycle()
+    assert res1.alerts_sent == 3
+
+    sent = {c[0][0]["resource"]: c[0][0] for c in alerta.send_alert.call_args_list}
+    p203 = sent["40G-KHORA-POP:sensor:203"]
+    assert p203["value"] == "-1.80 dBm (High > -3.00 dBm)"
+    assert p203["text"] == "10GE1/0/1 Rx Power (Syrotech GOXS-BI5312-40D) — High Rx Power (-1.80 dBm)"
+    assert p203["attributes"]["sensorId"] == "203"
+    assert p203["attributes"]["sensorValue"] == "-1.80 dBm"
+    assert p203["attributes"]["sensorLimitLow"] == "-24.00 dBm"
+    assert p203["attributes"]["sensorLimitHigh"] == "-3.00 dBm"
+    assert p203["attributes"]["observiumSensorUrl"] == "https://obs.ssrnservices.in/device/device=21/tab=health/metric=dbm/"
+
+    p448 = sent["40G-SANGAM-VIHAR:sensor:448"]
+    assert p448["value"] == "-28.50 dBm (Low < -24.00 dBm)"
+    assert p448["text"] == "10GE1/0/48 Rx Power (OEM GOXP-BI3296-20) — Low Rx Power (-28.50 dBm)"
+
+    p126 = sent["10G-NOIDA-SEC-22:sensor:126"]
+    assert p126["value"] == "alert"
+    assert ": alert" not in p126["text"]
+
+    # Small change (< 0.5 dBm) on sensor 203 should NOT re-send, but >= 0.5 dBm OR replacing 'alert' MUST refresh
+    updated_sensors = [dict(s) for s in sensors]
+    updated_sensors[0]["current_value"] = "-1.50 dBm"
+    updated_sensors[0]["value_num"] = -1.50
+    updated_sensors[1]["current_value"] = "-29.20 dBm"
+    updated_sensors[1]["value_num"] = -29.20
+    updated_sensors[2]["current_value"] = "-35.00 dBm"
+    updated_sensors[2]["value_num"] = -35.00
+    updated_sensors[2]["breach_direction"] = "Low"
+    updated_sensors[2]["limit_low"] = "-30.00 dBm"
+    obs.fetch_health.return_value = {"processors": [], "mempools": [], "sensors": updated_sensors}
+
+    res2 = bridge.run_cycle()
+    assert res2.alerts_sent == 2
+    refreshed = {c[0][0]["resource"]: c[0][0] for c in alerta.send_alert.call_args_list[-2:]}
+    assert refreshed["40G-SANGAM-VIHAR:sensor:448"]["value"] == "-29.20 dBm (Low < -24.00 dBm)"
+    assert refreshed["10G-NOIDA-SEC-22:sensor:126"]["value"] == "-35.00 dBm (Low < -30.00 dBm)"
+
+
+def test_lookup_sensor_fallback_when_missing_in_cache() -> None:
+    session = MagicMock(spec=requests.Session)
+    session.headers = {}
+    session.request.return_value = FakeResponse(
+        200,
+        text="<table><tr class='up'><td></td><td>No sensors</td></tr></table>",
+        headers={"Content-Type": "text/html"},
+    )
+    client = ObserviumClient("https://obs.ssrnservices.in", "admin", "pw", max_retries=0, session=session)
+    assert client.lookup_sensor("9999", device_id="21", sensor_class="dbm") is None
+
+
 

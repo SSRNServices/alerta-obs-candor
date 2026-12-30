@@ -149,6 +149,7 @@ _DEVICE_ROW_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 _TD_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.DOTALL | re.IGNORECASE)
+_TD_SPLIT_RE = re.compile(r"<td[^>]*>(.*?)(?=</td>|<td\b|\Z)", re.DOTALL | re.IGNORECASE)
 _CLASS_RE = re.compile(r'class="([^"]*)"', re.IGNORECASE)
 _DEVICE_LINK_RE = re.compile(r'data-eid="(\d+)"[^>]*data-etype="device"[^>]*>([^<]+)</a>', re.IGNORECASE)
 _DEVICE_LINK_ALT_RE = re.compile(r'href="device/device=(\d+)/[^"]*"[^>]*>([^<]+)</a>', re.IGNORECASE)
@@ -169,7 +170,24 @@ _BAR_WIDTH_RE = re.compile(r'<div[^>]*class="bar"[^>]*style="[^"]*width:\s*([0-9
 _RATE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([kmgte]?bps)", re.IGNORECASE)
 _PCT_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*%")
 _UPTIME_PART_RE = re.compile(r"(\d+)\s*([ywdhms])", re.IGNORECASE)
-_NUM_UNIT_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*(°C|degC|C|dBm|V|A|W|RPM|%)?", re.IGNORECASE)
+_NUM_UNIT_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*(°C|degC|dBm|mA|kW|kV|mV|V|A|W|C|RPM|Hz|%)?", re.IGNORECASE)
+_GENERIC_SENSOR_STATE_WORDS = {"alert", "ok", "normal", "warning", "warn", "critical", "error", "unknown", "down", "up"}
+_SENSOR_CLASS_NAMES = {
+    "dbm", "temperature", "voltage", "current", "power", "load", "age",
+    "frequency", "fanspeed", "humidity", "pressure", "airflow", "runtime",
+    "waterflow", "count", "distance", "snr", "attenuation", "chromatic_dispersion",
+    "delay", "state", "status", "signal", "quality", "volume", "capacity",
+}
+_LIMIT_LOW_HIGH_RE = re.compile(
+    r"low\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Z°%]+)?.*?high\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Z°%]+)?",
+    re.IGNORECASE,
+)
+_LIMIT_LOW_ONLY_RE = re.compile(r"low\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Z°%]+)?", re.IGNORECASE)
+_LIMIT_HIGH_ONLY_RE = re.compile(r"high\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Z°%]+)?", re.IGNORECASE)
+_LIMIT_OBS_DASH_RE = re.compile(
+    r"^\s*([^\s(]+)(?:\s*\(([^)]*)\))?\s*-\s*(?:\(([^)]*)\)\s*)?([^\s)]+)\s*$"
+)
+_SENSOR_ID_FALLBACK_RE = re.compile(r"(?:id|sensor)=(\d+)", re.IGNORECASE)
 
 _UNIT_MULTIPLIERS = {
     "bps": 1.0,
@@ -198,7 +216,88 @@ def _cell_lines(raw_html: str) -> list[str]:
 
 
 def _strip_tags(raw_html: str) -> str:
-    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", raw_html)).split())
+    cleaned = _TOOLTIP_RE.sub("", raw_html)
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", cleaned)).split())
+
+
+def _format_sensor_reading(value_num: float | None, unit: str, fallback_raw: str = "") -> str:
+    """Format a numeric sensor reading with clean unit spacing (2 decimals for dBm)."""
+    if value_num is None:
+        return fallback_raw.strip()
+    if unit.lower() == "dbm":
+        return f"{value_num:.2f} dBm"
+    if fallback_raw.strip():
+        return fallback_raw.strip()
+    if unit:
+        return f"{value_num:g}{unit}"
+    return f"{value_num:g}"
+
+
+def _parse_limit_token(token: str, default_unit: str = "") -> tuple[str, float | None]:
+    text = (token or "").strip()
+    if not text or text in {"∞", "&infin;", "-", "n/a", "N/A", "inf", "-inf"}:
+        return "", None
+    match = _NUM_UNIT_RE.search(text)
+    if not match:
+        return "", None
+    try:
+        num = float(match.group(1))
+    except ValueError:
+        return "", None
+    unit = match.group(2) or default_unit
+    return _format_sensor_reading(num, unit, text), num
+
+
+def parse_sensor_limits(limits_raw: str, default_unit: str = "") -> tuple[str, float | None, str, float | None]:
+    """Parse Observium CE sensor limit strings into (low_str, low_num, high_str, high_num)."""
+    text = html.unescape(limits_raw or "").strip()
+    if not text:
+        return "", None, "", None
+
+    lh = _LIMIT_LOW_HIGH_RE.search(text)
+    if lh:
+        low_unit = lh.group(2) or default_unit
+        high_unit = lh.group(4) or low_unit or default_unit
+        low_num = float(lh.group(1))
+        high_num = float(lh.group(3))
+        low_str = _format_sensor_reading(low_num, low_unit, f"{lh.group(1)}{low_unit}")
+        high_str = _format_sensor_reading(high_num, high_unit, f"{lh.group(3)}{high_unit}")
+        return low_str, low_num, high_str, high_num
+
+    dash = _LIMIT_OBS_DASH_RE.match(text)
+    if dash:
+        low_str, low_num = _parse_limit_token(dash.group(1), default_unit)
+        high_str, high_num = _parse_limit_token(dash.group(4), default_unit)
+        return low_str, low_num, high_str, high_num
+
+    low_str, low_num = "", None
+    high_str, high_num = "", None
+    lo = _LIMIT_LOW_ONLY_RE.search(text)
+    if lo:
+        unit = lo.group(2) or default_unit
+        low_num = float(lo.group(1))
+        low_str = _format_sensor_reading(low_num, unit, f"{lo.group(1)}{unit}")
+    hi = _LIMIT_HIGH_ONLY_RE.search(text)
+    if hi:
+        unit = hi.group(2) or default_unit
+        high_num = float(hi.group(1))
+        high_str = _format_sensor_reading(high_num, unit, f"{hi.group(1)}{unit}")
+    return low_str, low_num, high_str, high_num
+
+
+def compute_breach_direction(
+    value_num: float | None,
+    limit_low_num: float | None,
+    limit_high_num: float | None,
+) -> str:
+    """Return 'High', 'Low', or '' based on sensor value vs. threshold limits."""
+    if value_num is None:
+        return ""
+    if limit_high_num is not None and value_num > limit_high_num:
+        return "High"
+    if limit_low_num is not None and value_num < limit_low_num:
+        return "Low"
+    return ""
 
 
 def parse_rate_to_bps(raw: str) -> float:
@@ -520,8 +619,14 @@ def parse_mempools_html(page_html: str) -> list[dict[str, Any]]:
     return mempools
 
 
-def parse_sensors_html(page_html: str) -> list[dict[str, Any]]:
-    """Parse Observium CE /health/metric=sensors/ HTML table."""
+def parse_sensors_html(
+    page_html: str,
+    *,
+    default_sensor_class: str = "",
+    default_device_id: str = "",
+    default_hostname: str = "",
+) -> list[dict[str, Any]]:
+    """Parse Observium CE /health/metric=sensors/, /health/metric=dbm/, or device health HTML tables."""
     sensors: list[dict[str, Any]] = []
     for tr_match in _TR_RE.finditer(page_html):
         attrs, inner = tr_match.group(1), tr_match.group(2)
@@ -533,40 +638,91 @@ def parse_sensors_html(page_html: str) -> list[dict[str, Any]]:
 
         cls_match = _CLASS_RE.search(attrs)
         row_classes = set(cls_match.group(1).lower().split() if cls_match else [])
-        tds = _TD_RE.findall(inner)
-        device_id, hostname = _extract_device_link(tds[1]) if len(tds) > 1 else ("", "")
-        sensor_id = ent_match.group(1)
+        # Observium CE omits the closing </td> on the final Value column before </tr>
+        tds = _TD_SPLIT_RE.findall(inner)
+        if not tds:
+            continue
+
+        device_id, hostname = "", ""
+        if len(tds) > 1:
+            device_id, hostname = _extract_device_link(tds[1])
+        if not device_id:
+            device_id = str(default_device_id or "")
+        if not hostname:
+            hostname = default_hostname
+        sensor_id = ent_match.group(1) or ""
+        if not sensor_id:
+            m_sid = _SENSOR_ID_FALLBACK_RE.search(inner)
+            if m_sid:
+                sensor_id = m_sid.group(1)
         descr = html.unescape(ent_match.group(3)).strip()
 
-        sensor_class = ""
-        if len(tds) > 3:
-            sensor_class = _strip_tags(tds[3]).lower()
-        if not sensor_class:
-            m_metric = _SENSOR_METRIC_RE.search(inner)
-            if m_metric:
-                sensor_class = m_metric.group(1).lower()
+        m_metric = _SENSOR_METRIC_RE.search(inner)
+        url_class = m_metric.group(1).lower() if m_metric else ""
 
-        limits = _strip_tags(tds[4]) if len(tds) > 4 else ""
-        value_raw = _strip_tags(tds[-1]) if len(tds) > 6 else ""
+        # Identify column layout dynamically across combined /health/metric=sensors/,
+        # metric-specific /health/metric=dbm/, and single-device tab=health/metric=dbm/ views.
+        sensor_class = url_class or default_sensor_class.lower()
+        limits = ""
+        event_text = ""
+        value_cell_text = ""
+
+        # Strip marker cell and locate description index by finding data-etype="sensor"
+        descr_idx = -1
+        for i, td in enumerate(tds):
+            if 'data-etype="sensor"' in td:
+                descr_idx = i
+                break
+
+        if descr_idx >= 0:
+            after = tds[descr_idx + 1 :]
+            # Skip MIB/OID label-group cell present on single-device health pages
+            if after and "label-group" in after[0]:
+                after = after[1:]
+            # Combined /health/metric=sensors/ includes a class badge column right after descr
+            if after:
+                cand_cls = _strip_tags(after[0]).lower()
+                if cand_cls in _SENSOR_CLASS_NAMES:
+                    sensor_class = cand_cls
+                    after = after[1:]
+            if after:
+                limits = _strip_tags(after[0])
+            # Trailing cells: [..., history, last_changed, event, value] or [..., event, value]
+            if len(after) >= 3:
+                event_text = _strip_tags(after[-2]).lower()
+                value_cell_text = _strip_tags(after[-1])
+            elif len(after) >= 2:
+                value_cell_text = _strip_tags(after[-1])
+
+        if value_cell_text.lower() in _GENERIC_SENSOR_STATE_WORDS:
+            if not event_text:
+                event_text = value_cell_text.lower()
+            value_cell_text = ""
 
         value_num: float | None = None
-        unit = ""
-        num_match = _NUM_UNIT_RE.search(value_raw)
-        if num_match:
-            try:
-                value_num = float(num_match.group(1))
-                unit = num_match.group(2) or ""
-            except ValueError:
-                value_num = None
+        unit = "dBm" if sensor_class == "dbm" else ""
+        if value_cell_text:
+            num_match = _NUM_UNIT_RE.search(value_cell_text)
+            if num_match:
+                try:
+                    value_num = float(num_match.group(1))
+                    if num_match.group(2):
+                        unit = num_match.group(2)
+                except ValueError:
+                    value_num = None
 
-        if row_classes & {"error", "down", "alert", "critical"}:
+        current_value = _format_sensor_reading(value_num, unit, value_cell_text) if value_cell_text else ""
+        limit_low, limit_low_num, limit_high, limit_high_num = parse_sensor_limits(limits, default_unit=unit)
+        breach_direction = compute_breach_direction(value_num, limit_low_num, limit_high_num)
+
+        if row_classes & {"error", "down", "alert", "critical"} or event_text in {"alert", "critical", "error", "down"}:
             state = "critical"
-        elif "warning" in row_classes or "warn" in row_classes:
+        elif row_classes & {"warning", "warn"} or event_text in {"warning", "warn"}:
             state = "warning"
         else:
             state = "ok"
 
-        if not device_id:
+        if not device_id or not sensor_id:
             continue
 
         sensors.append(
@@ -577,9 +733,15 @@ def parse_sensors_html(page_html: str) -> list[dict[str, Any]]:
                 "sensor_class": sensor_class,
                 "descr": descr,
                 "limits": limits,
-                "value_raw": value_raw,
+                "limit_low": limit_low,
+                "limit_low_num": limit_low_num,
+                "limit_high": limit_high,
+                "limit_high_num": limit_high_num,
+                "current_value": current_value,
+                "value_raw": current_value or event_text or state,
                 "value_num": value_num,
                 "unit": unit,
+                "breach_direction": breach_direction,
                 "state": state,
             }
         )
@@ -657,6 +819,7 @@ class ObserviumClient:
         self._use_html_ports = False
         self._device_cache: dict[str, dict[str, Any]] = {}
         self._device_by_hostname: dict[str, dict[str, Any]] = {}
+        self._sensor_cache: dict[str, dict[str, Any]] = {}
         self.session = session or requests.Session()
         self.session.auth = (username, password)
         self.session.headers.setdefault("Accept", "application/json")
@@ -808,9 +971,80 @@ class ObserviumClient:
         body = self._get_html("/health/metric=mempool/pagesize=500/")
         return parse_mempools_html(body)
 
+    def fetch_dbm_sensors_html(self) -> list[dict[str, Any]]:
+        body = self._get_html("/health/metric=dbm/pagesize=500/")
+        return parse_sensors_html(body, default_sensor_class="dbm")
+
+    def fetch_device_sensors_html(
+        self,
+        device_id: str | int,
+        *,
+        metric: str = "dbm",
+        hostname: str = "",
+    ) -> list[dict[str, Any]]:
+        path = (
+            f"/device/device={device_id}/tab=health/metric={metric}/"
+            if metric
+            else f"/device/device={device_id}/tab=health/"
+        )
+        body = self._get_html(path)
+        return parse_sensors_html(
+            body,
+            default_sensor_class=metric,
+            default_device_id=str(device_id),
+            default_hostname=hostname,
+        )
+
     def fetch_sensors_html(self) -> list[dict[str, Any]]:
         body = self._get_html("/health/metric=sensors/pagesize=500/")
-        return parse_sensors_html(body)
+        sensors = parse_sensors_html(body)
+        by_id: dict[str, dict[str, Any]] = {str(s["sensor_id"]): s for s in sensors}
+        try:
+            dbm_sensors = self.fetch_dbm_sensors_html()
+        except ObserviumClientError as exc:
+            logger.debug("Optional /health/metric=dbm/ fetch failed: %s", exc)
+            dbm_sensors = []
+        for dbm in dbm_sensors:
+            sid = str(dbm["sensor_id"])
+            existing = by_id.get(sid)
+            if existing is None:
+                by_id[sid] = dbm
+            elif not existing.get("current_value") and dbm.get("current_value"):
+                by_id[sid] = dbm
+            elif not existing.get("limit_low") and dbm.get("limit_low"):
+                existing["limit_low"] = dbm["limit_low"]
+                existing["limit_low_num"] = dbm["limit_low_num"]
+                existing["limit_high"] = dbm["limit_high"]
+                existing["limit_high_num"] = dbm["limit_high_num"]
+                existing["breach_direction"] = dbm["breach_direction"]
+        self._sensor_cache = by_id
+        return list(by_id.values())
+
+    def lookup_sensor(
+        self,
+        sensor_id: str | int,
+        *,
+        device_id: str | int | None = None,
+        sensor_class: str = "dbm",
+        hostname: str = "",
+    ) -> dict[str, Any] | None:
+        sid = str(sensor_id)
+        cached = self._sensor_cache.get(sid)
+        if cached and cached.get("current_value"):
+            return cached
+        if device_id not in (None, ""):
+            for metric in (sensor_class or "dbm", ""):
+                try:
+                    items = self.fetch_device_sensors_html(device_id, metric=metric, hostname=hostname)
+                except ObserviumClientError as exc:
+                    logger.debug("Fallback device health fetch failed for device=%s metric=%s: %s", device_id, metric, exc)
+                    continue
+                for item in items:
+                    self._sensor_cache[str(item["sensor_id"])] = item
+                hit = self._sensor_cache.get(sid)
+                if hit and hit.get("current_value"):
+                    return hit
+        return cached
 
     def fetch_health(self) -> dict[str, list[dict[str, Any]]]:
         """Fetch CPU, memory pool, and hardware sensor metrics across all devices."""

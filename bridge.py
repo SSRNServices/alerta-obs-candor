@@ -14,6 +14,8 @@ from observium_client import (
     ObserviumClientError,
     ObserviumDBReader,
     clean_location,
+    compute_breach_direction,
+    parse_sensor_limits,
     parse_uptime_seconds,
 )
 from state import StateStore
@@ -582,6 +584,44 @@ def _build_health_pct_alert_payload(
     return payload
 
 
+_GENERIC_SENSOR_VALUES = {"", "alert", "ok", "normal", "warning", "warn", "critical", "error", "unknown"}
+
+
+def _sensor_value_fields(sensor: dict[str, Any]) -> tuple[str, str, str, str, float | None]:
+    """Return (current_value, limit_low, limit_high, breach_direction, value_num)."""
+    sensor_class = _clean_str(sensor.get("sensor_class")).lower()
+    default_unit = "dBm" if sensor_class == "dbm" else _clean_str(sensor.get("unit"))
+    raw_current = _clean_str(sensor.get("current_value"))
+    if not raw_current:
+        raw_fallback = _clean_str(sensor.get("value_raw"))
+        if raw_fallback.lower() not in _GENERIC_SENSOR_VALUES:
+            raw_current = raw_fallback
+
+    value_num_raw = sensor.get("value_num")
+    value_num: float | None = None
+    if value_num_raw is not None:
+        try:
+            value_num = float(value_num_raw)
+        except (TypeError, ValueError):
+            value_num = None
+
+    limit_low = _clean_str(sensor.get("limit_low"))
+    limit_high = _clean_str(sensor.get("limit_high"))
+    limit_low_num = sensor.get("limit_low_num")
+    limit_high_num = sensor.get("limit_high_num")
+    if (not limit_low and not limit_high) and _clean_str(sensor.get("limits")):
+        limit_low, limit_low_num, limit_high, limit_high_num = parse_sensor_limits(
+            _clean_str(sensor.get("limits")), default_unit=default_unit
+        )
+
+    breach = _clean_str(sensor.get("breach_direction")) or compute_breach_direction(
+        value_num,
+        float(limit_low_num) if limit_low_num is not None else None,
+        float(limit_high_num) if limit_high_num is not None else None,
+    )
+    return raw_current, limit_low, limit_high, breach, value_num
+
+
 def _build_sensor_alert_payload(
     sensor: dict[str, Any],
     device: dict[str, Any],
@@ -595,12 +635,42 @@ def _build_sensor_alert_payload(
     sensor_id = _clean_str(sensor.get("sensor_id"))
     sensor_class = _clean_str(sensor.get("sensor_class")) or "sensor"
     descr = _clean_str(sensor.get("descr")) or f"sensor-{sensor_id}"
-    value_raw = _clean_str(sensor.get("value_raw")) or severity.upper()
+
+    current_value, limit_low, limit_high, breach, _ = _sensor_value_fields(sensor)
+    sensor_url = f"{config.normalized_observium_url()}/device/device={device_id}/tab=health/metric={sensor_class}/"
+    sensor_detail_url = f"{sensor_url}id={sensor_id}/" if sensor_id else sensor_url
 
     if severity == "normal":
-        text = f"Sensor {descr} ({sensor_class}) returned to normal on {hostname}: {value_raw}"
+        value = current_value or "OK"
+        text = (
+            f"{descr} — Normal ({current_value})"
+            if current_value
+            else f"Sensor {descr} ({sensor_class}) returned to normal on {hostname}"
+        )
     else:
-        text = f"Sensor {descr} ({sensor_class}) alert on {hostname}: {value_raw}"
+        if current_value and breach == "High" and limit_high:
+            value = f"{current_value} (High > {limit_high})"
+        elif current_value and breach == "Low" and limit_low:
+            value = f"{current_value} (Low < {limit_low})"
+        elif current_value and limit_low and limit_high:
+            value = f"{current_value} (Limits: {limit_low} to {limit_high})"
+        elif current_value:
+            value = current_value
+        else:
+            value = "alert"
+
+        descr_lower = descr.lower()
+        if "rx power" in descr_lower:
+            breach_label = f"{breach} Rx Power" if breach else "Rx Power Alert"
+        elif "tx power" in descr_lower:
+            breach_label = f"{breach} Tx Power" if breach else "Tx Power Alert"
+        elif breach:
+            metric_name = "dBm" if sensor_class == "dbm" else sensor_class.capitalize()
+            breach_label = f"{breach} {metric_name}"
+        else:
+            breach_label = "Threshold Alert"
+
+        text = f"{descr} — {breach_label} ({current_value})" if current_value else f"{descr} — {breach_label}"
 
     attrs = _base_device_attributes(device, config)
     attrs.update(
@@ -609,11 +679,18 @@ def _build_sensor_alert_payload(
             "sensorClass": sensor_class,
             "sensorDescr": descr,
             "limits": _clean_str(sensor.get("limits")),
-            "observiumUrl": (
-                f"{config.normalized_observium_url()}/device/device={device_id}/tab=health/metric={sensor_class}/id={sensor_id}/"
-            ),
+            "observiumUrl": sensor_detail_url,
+            "observiumSensorUrl": sensor_url,
         }
     )
+    if current_value:
+        attrs["sensorValue"] = current_value
+    if limit_low:
+        attrs["sensorLimitLow"] = limit_low
+    if limit_high:
+        attrs["sensorLimitHigh"] = limit_high
+    if breach:
+        attrs["breachDirection"] = breach
 
     payload: dict[str, Any] = {
         "environment": config.alerta_environment,
@@ -622,7 +699,7 @@ def _build_sensor_alert_payload(
         "resource": f"{hostname}:sensor:{sensor_id}",
         "event": "SensorAlert",
         "severity": severity,
-        "value": value_raw,
+        "value": value,
         "text": text,
         "tags": build_tags(location, config.alerta_default_tags),
         "attributes": attrs,
@@ -1412,17 +1489,43 @@ class ObserviumAlertaBridge:
             else:
                 new_sev = "normal"
 
-            should_emit = (prev_sev is None and new_sev != "normal") or (prev_sev is not None and prev_sev != new_sev)
-            rec = {
+            current_value, _, _, _, curr_value_num = _sensor_value_fields(sensor)
+            prev_value_str = _clean_str(prev.get("value")) if isinstance(prev, dict) else ""
+            prev_value_raw = _clean_str(prev.get("value_raw")) if isinstance(prev, dict) else ""
+            prev_value_num = prev.get("value_num") if isinstance(prev, dict) else None
+
+            reading_changed = False
+            if new_sev != "normal" and prev_sev == new_sev:
+                if current_value and (
+                    prev_value_str.lower() in _GENERIC_SENSOR_VALUES
+                    or prev_value_raw.lower() in _GENERIC_SENSOR_VALUES
+                ):
+                    reading_changed = True
+                elif prev_value_num is not None and curr_value_num is not None:
+                    try:
+                        if abs(curr_value_num - float(prev_value_num)) >= 0.5:
+                            reading_changed = True
+                    except (TypeError, ValueError):
+                        pass
+
+            should_emit = (
+                (prev_sev is None and new_sev != "normal")
+                or (prev_sev is not None and prev_sev != new_sev)
+                or reading_changed
+            )
+            rec: dict[str, Any] = {
                 "device_id": device_id,
                 "sensor_id": sensor_id,
                 "sensor_class": sensor_class,
                 "severity": new_sev,
-                "value_raw": _clean_str(sensor.get("value_raw")),
+                "value_raw": current_value or _clean_str(sensor.get("value_raw")),
+                "value_num": curr_value_num,
+                "value": prev_value_str,
                 "last_seen_at": now,
             }
             if should_emit:
                 payload = _build_sensor_alert_payload(sensor, device, severity=new_sev, config=self.config)
+                rec["value"] = payload["value"]
                 try:
                     self.alerta.send_alert(payload)
                     if new_sev == "normal":
