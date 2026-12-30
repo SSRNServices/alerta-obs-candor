@@ -78,7 +78,88 @@ CREATE TABLE IF NOT EXISTS incidents (
     notes jsonb DEFAULT '[]'::jsonb
 );
 
+-- Idempotent column migrations for any pre-existing incidents table
 ALTER TABLE incidents ADD COLUMN IF NOT EXISTS incident_code text;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS title text;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS severity text NOT NULL DEFAULT 'indeterminate';
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'open';
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS assignee text;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS tags text[] DEFAULT '{}';
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS attributes jsonb DEFAULT '{}'::jsonb;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS create_time timestamp without time zone DEFAULT (NOW() at time zone 'utc');
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS update_time timestamp without time zone DEFAULT (NOW() at time zone 'utc');
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS last_receive_time timestamp without time zone DEFAULT (NOW() at time zone 'utc');
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS history jsonb DEFAULT '[]'::jsonb;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS notes jsonb DEFAULT '[]'::jsonb;
+
+-- Convert legacy schema types / relax legacy NOT NULL constraints if migrating from an older incidents table
+DO $$
+DECLARE
+    col text;
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'incidents'
+          AND column_name = 'tags'
+          AND data_type = 'jsonb'
+    ) THEN
+        ALTER TABLE incidents
+            ALTER COLUMN tags DROP DEFAULT,
+            ALTER COLUMN tags TYPE text[] USING (
+                CASE
+                    WHEN tags IS NULL OR jsonb_typeof(tags) <> 'array' THEN '{}'::text[]
+                    ELSE ARRAY(SELECT jsonb_array_elements_text(tags))
+                END
+            ),
+            ALTER COLUMN tags SET DEFAULT '{}'::text[];
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'incidents'
+          AND column_name = 'last_receive_time'
+          AND data_type = 'timestamp with time zone'
+    ) THEN
+        ALTER TABLE incidents
+            ALTER COLUMN last_receive_time DROP DEFAULT,
+            ALTER COLUMN last_receive_time TYPE timestamp without time zone
+                USING (last_receive_time AT TIME ZONE 'UTC'),
+            ALTER COLUMN last_receive_time SET DEFAULT (NOW() at time zone 'utc');
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'incidents'
+          AND column_name = 'created_at'
+    ) THEN
+        EXECUTE 'UPDATE incidents SET create_time = COALESCE(create_time, created_at AT TIME ZONE ''UTC'') WHERE create_time IS NULL AND created_at IS NOT NULL';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'incidents'
+          AND column_name = 'updated_at'
+    ) THEN
+        EXECUTE 'UPDATE incidents SET update_time = COALESCE(update_time, updated_at AT TIME ZONE ''UTC'') WHERE update_time IS NULL AND updated_at IS NOT NULL';
+    END IF;
+
+    FOR col IN SELECT unnest(ARRAY['external_id', 'description', 'created_by', 'created_at', 'updated_at']) LOOP
+        IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'incidents'
+              AND column_name = col
+              AND is_nullable = 'NO'
+        ) THEN
+            EXECUTE format('ALTER TABLE incidents ALTER COLUMN %I DROP NOT NULL', col);
+        END IF;
+    END LOOP;
+END$$;
+
 UPDATE incidents
    SET incident_code = LOWER(SUBSTRING(REPLACE(id::text, '-', ''), 1, 8))
  WHERE incident_code IS NULL OR incident_code = '';
