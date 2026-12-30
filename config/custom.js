@@ -65,10 +65,93 @@
     }
   }
 
+  /* Enforce chronological default sort (lastReceiveTime descending) on /alerts without blocking manual sorting */
+  var userChoseSort = false;
+  var defaultSortApplied = false;
+
+  function isAlertsView() {
+    var path = (window.location.pathname || '').toLowerCase();
+    var hash = (window.location.hash || '').toLowerCase();
+    return path === '/' || path.indexOf('/alerts') === 0 || hash.indexOf('#/alerts') === 0;
+  }
+
+  function hasExplicitSortInUrl() {
+    var full = (window.location.search || '') + '&' + (window.location.hash || '');
+    if (/(?:^|[?&#;])sb:default(?:$|[&#;])/i.test(full)) {
+      return false;
+    }
+    return /(?:^|[?&#;])(?:sb:[^&#;]+|sort-by=[^&#;]+|sortby=[^&#;]+)/i.test(full);
+  }
+
+  function enforceChronologicalDefaultSort() {
+    if (userChoseSort || defaultSortApplied || !isAlertsView() || hasExplicitSortInUrl()) {
+      return;
+    }
+
+    var hash = window.location.hash || '';
+    if (/(?:^|[?&#;])sb:default(?:$|[&#;])/i.test(hash)) {
+      var updatedHash = hash.replace(/([?&#;]|^)sb:default(?=$|[&#;])/i, '$1sb:lastReceiveTime');
+      if (updatedHash !== hash && window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search + updatedHash);
+      }
+    }
+
+    var appEl = document.getElementById('app');
+    var vue = appEl && appEl.__vue__;
+    var store = vue && vue.$store;
+    if (!store || !store.state || !store.state.alerts) {
+      return;
+    }
+
+    var pagination = store.state.alerts.pagination;
+    if (!pagination) {
+      return;
+    }
+
+    if (pagination.sortBy === 'lastReceiveTime' && pagination.descending === true) {
+      defaultSortApplied = true;
+      return;
+    }
+
+    var nextPagination = Object.assign({}, pagination, {
+      sortBy: 'lastReceiveTime',
+      descending: true
+    });
+
+    if (typeof store.dispatch === 'function' && store._actions && store._actions['alerts/setPagination']) {
+      store.dispatch('alerts/setPagination', nextPagination);
+      if (store._actions['alerts/getAlerts']) {
+        store.dispatch('alerts/getAlerts');
+      }
+      defaultSortApplied = true;
+    } else if (typeof store.commit === 'function' && store._mutations && store._mutations['alerts/SET_PAGINATION']) {
+      store.commit('alerts/SET_PAGINATION', nextPagination);
+      if (typeof store.dispatch === 'function' && store._actions && store._actions['alerts/getAlerts']) {
+        store.dispatch('alerts/getAlerts');
+      }
+      defaultSortApplied = true;
+    }
+  }
+
+  document.addEventListener(
+    'click',
+    function (event) {
+      var header = event.target && event.target.closest ? event.target.closest('.alert-table thead th') : null;
+      if (header) {
+        userChoseSort = true;
+      }
+    },
+    true
+  );
+
   if (typeof MutationObserver !== 'undefined') {
-    var observer = new MutationObserver(markClickableTags);
+    var observer = new MutationObserver(function () {
+      markClickableTags();
+      enforceChronologicalDefaultSort();
+    });
     var init = function () {
       markClickableTags();
+      enforceChronologicalDefaultSort();
       if (document.body) {
         observer.observe(document.body, { childList: true, subtree: true });
       }
