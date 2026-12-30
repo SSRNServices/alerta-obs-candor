@@ -46,8 +46,13 @@
               :to="item.path"
             >
               <v-list-tile-action>
-                <incident-icon v-if="item.customIcon === 'incident'" :size="20" />
-                <v-icon v-else>{{ item.icon }}</v-icon>
+                <incident-icon
+                  v-if="item.customIcon === 'incident'"
+                  :size="20"
+                />
+                <v-icon v-else>
+                  {{ item.icon }}
+                </v-icon>
               </v-list-tile-action>
               <v-list-tile-content>
                 <v-list-tile-title>
@@ -449,7 +454,10 @@
           </v-form>
         </v-dialog>
         <note-prompt ref="notePrompt" />
-        <incident-assign-dialog v-model="incidentAssignDialog" :alerts="selected" />
+        <incident-assign-dialog
+          v-model="incidentAssignDialog"
+          :alerts="selected"
+        />
 
         <v-menu
           bottom

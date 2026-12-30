@@ -50,15 +50,26 @@
             outline
             autofocus
           />
-          <v-layout row wrap>
-            <v-flex xs12 sm6 pr-sm-2>
+          <v-layout
+            row
+            wrap
+          >
+            <v-flex
+              xs12
+              sm6
+              pr-sm-2
+            >
               <v-select
                 v-model="severity"
                 :items="severities"
                 :label="$t('Severity')"
               />
             </v-flex>
-            <v-flex xs12 sm6 pl-sm-2>
+            <v-flex
+              xs12
+              sm6
+              pl-sm-2
+            >
               <v-combobox
                 v-model="assignee"
                 :items="assigneeOptions"
@@ -246,13 +257,13 @@ export default {
         this.activeTab === 1
           ? { alertIds, incidentId: this.selectedIncidentId }
           : {
-              alertIds,
-              title: this.title,
-              severity: this.severity,
-              assignee: this.assignee || null,
-              tags: this.tags,
-              note: this.note
-            }
+            alertIds,
+            title: this.title,
+            severity: this.severity,
+            assignee: this.assignee || null,
+            tags: this.tags,
+            note: this.note
+          }
 
       if (this.activeTab === 0 && !payload.title) {
         this.errorMessage = 'Title is required.'

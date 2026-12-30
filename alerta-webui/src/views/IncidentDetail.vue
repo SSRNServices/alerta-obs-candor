@@ -2,11 +2,23 @@
   <div class="incident-detail-page pa-3">
     <v-card v-if="incident && incident.id">
       <!-- Top Action Bar -->
-      <v-toolbar flat dense color="grey lighten-4">
-        <v-btn icon title="Back" @click="$router.push('/incidents')">
+      <v-toolbar
+        flat
+        dense
+        color="grey lighten-4"
+      >
+        <v-btn
+          icon
+          title="Back"
+          @click="$router.push('/incidents')"
+        >
           <v-icon>arrow_back</v-icon>
         </v-btn>
-        <v-btn icon title="Refresh" @click="loadIncident">
+        <v-btn
+          icon
+          title="Refresh"
+          @click="loadIncident"
+        >
           <v-icon>refresh</v-icon>
         </v-btn>
 
@@ -17,7 +29,12 @@
           color="amber darken-3"
           @click="runAction('ack')"
         >
-          <v-icon left small>check</v-icon>Ack
+          <v-icon
+            left
+            small
+          >
+            check
+          </v-icon>Ack
         </v-btn>
         <v-btn
           v-else
@@ -25,7 +42,12 @@
           flat
           @click="runAction('unack')"
         >
-          <v-icon left small>undo</v-icon>Unack
+          <v-icon
+            left
+            small
+          >
+            undo
+          </v-icon>Unack
         </v-btn>
 
         <v-btn
@@ -35,7 +57,12 @@
           color="blue darken-2"
           @click="runAction('shelve')"
         >
-          <v-icon left small>schedule</v-icon>Shelve
+          <v-icon
+            left
+            small
+          >
+            schedule
+          </v-icon>Shelve
         </v-btn>
         <v-btn
           v-else
@@ -43,7 +70,12 @@
           flat
           @click="runAction('unshelve')"
         >
-          <v-icon left small>restore</v-icon>Unshelve
+          <v-icon
+            left
+            small
+          >
+            restore
+          </v-icon>Unshelve
         </v-btn>
 
         <v-btn
@@ -53,7 +85,12 @@
           color="green darken-2"
           @click="runAction('close')"
         >
-          <v-icon left small>highlight_off</v-icon>Close
+          <v-icon
+            left
+            small
+          >
+            highlight_off
+          </v-icon>Close
         </v-btn>
         <v-btn
           v-else
@@ -62,29 +99,86 @@
           color="orange darken-2"
           @click="runAction('open')"
         >
-          <v-icon left small>replay</v-icon>Reopen
+          <v-icon
+            left
+            small
+          >
+            replay
+          </v-icon>Reopen
         </v-btn>
 
-        <v-btn small flat color="error" @click="confirmDelete">
-          <v-icon left small>delete</v-icon>Delete
+        <v-btn
+          small
+          flat
+          color="error"
+          @click="confirmDelete"
+        >
+          <v-icon
+            left
+            small
+          >
+            delete
+          </v-icon>Delete
         </v-btn>
 
-        <v-btn small flat @click="noteDialog = true">
-          <v-icon left small>note_add</v-icon>Add Note
+        <v-btn
+          small
+          flat
+          @click="noteDialog = true"
+        >
+          <v-icon
+            left
+            small
+          >
+            note_add
+          </v-icon>Add Note
         </v-btn>
 
-        <v-btn small flat @click="copyCode">
-          <v-icon left small>content_copy</v-icon>{{ incident.incidentCode }}
+        <v-btn
+          small
+          flat
+          @click="copyCode"
+        >
+          <v-icon
+            left
+            small
+          >
+            content_copy
+          </v-icon>{{ incident.incidentCode }}
         </v-btn>
 
         <v-btn-toggle
           v-model="timeRange"
           class="ml-2"
         >
-          <v-btn flat small value="1h">1H</v-btn>
-          <v-btn flat small value="6h">6H</v-btn>
-          <v-btn flat small value="24h">24H</v-btn>
-          <v-btn flat small value="custom">CUSTOM</v-btn>
+          <v-btn
+            flat
+            small
+            value="1h"
+          >
+            1H
+          </v-btn>
+          <v-btn
+            flat
+            small
+            value="6h"
+          >
+            6H
+          </v-btn>
+          <v-btn
+            flat
+            small
+            value="24h"
+          >
+            24H
+          </v-btn>
+          <v-btn
+            flat
+            small
+            value="custom"
+          >
+            CUSTOM
+          </v-btn>
         </v-btn-toggle>
 
         <v-spacer />
@@ -93,7 +187,12 @@
           color="primary"
           @click="toggleEdit"
         >
-          <v-icon left small>{{ editing ? 'close' : 'edit' }}</v-icon>
+          <v-icon
+            left
+            small
+          >
+            {{ editing ? 'close' : 'edit' }}
+          </v-icon>
           {{ editing ? 'Cancel' : 'EDIT' }}
         </v-btn>
       </v-toolbar>
@@ -122,11 +221,25 @@
         <!-- DETAILS TAB -->
         <v-tab-item>
           <div class="pa-3">
-            <v-card outline class="pa-3 mb-3">
+            <v-card
+              outline
+              class="pa-3 mb-3"
+            >
               <div v-if="!editing">
-                <v-layout row wrap align-center>
-                  <v-flex xs12 sm8 class="d-flex align-center">
-                    <incident-icon :size="26" class="mr-2 primary--text" />
+                <v-layout
+                  row
+                  wrap
+                  align-center
+                >
+                  <v-flex
+                    xs12
+                    sm8
+                    class="d-flex align-center"
+                  >
+                    <incident-icon
+                      :size="26"
+                      class="mr-2 primary--text"
+                    />
                     <div>
                       <div class="title">
                         <span class="incident-code-badge mr-2">{{ incident.incidentCode }}</span>
@@ -147,18 +260,59 @@
                       </div>
                     </div>
                   </v-flex>
-                  <v-flex xs12 sm4 class="text-sm-right">
-                    <div class="caption grey--text">Assignee</div>
-                    <div class="subheading font-weight-bold">{{ incident.assignee || 'Unassigned' }}</div>
+                  <v-flex
+                    xs12
+                    sm4
+                    class="text-sm-right"
+                  >
+                    <div class="caption grey--text">
+                      Assignee
+                    </div>
+                    <div class="subheading font-weight-bold">
+                      {{ incident.assignee || 'Unassigned' }}
+                    </div>
                   </v-flex>
                 </v-layout>
 
                 <v-divider class="my-2" />
-                <v-layout row wrap class="caption">
-                  <v-flex xs6 sm3><strong>UUID:</strong> <span class="font-mono">{{ incident.id }}</span></v-flex>
-                  <v-flex xs6 sm3><strong>Created:</strong> <date-time :value="incident.createTime" format="mediumDate" /></v-flex>
-                  <v-flex xs6 sm3><strong>Updated:</strong> <date-time :value="incident.updateTime" format="mediumDate" /></v-flex>
-                  <v-flex xs6 sm3><strong>Last Received:</strong> <date-time :value="incident.lastReceiveTime" format="mediumDate" /></v-flex>
+                <v-layout
+                  row
+                  wrap
+                  class="caption"
+                >
+                  <v-flex
+                    xs6
+                    sm3
+                  >
+                    <strong>UUID:</strong> <span class="font-mono">{{ incident.id }}</span>
+                  </v-flex>
+                  <v-flex
+                    xs6
+                    sm3
+                  >
+                    <strong>Created:</strong> <date-time
+                      :value="incident.createTime"
+                      format="mediumDate"
+                    />
+                  </v-flex>
+                  <v-flex
+                    xs6
+                    sm3
+                  >
+                    <strong>Updated:</strong> <date-time
+                      :value="incident.updateTime"
+                      format="mediumDate"
+                    />
+                  </v-flex>
+                  <v-flex
+                    xs6
+                    sm3
+                  >
+                    <strong>Last Received:</strong> <date-time
+                      :value="incident.lastReceiveTime"
+                      format="mediumDate"
+                    />
+                  </v-flex>
                 </v-layout>
 
                 <div class="mt-2">
@@ -168,18 +322,44 @@
                     :key="tag"
                     class="label mr-1"
                   >{{ tag }}</span>
-                  <span v-if="!incident.tags || !incident.tags.length" class="caption grey--text">None</span>
+                  <span
+                    v-if="!incident.tags || !incident.tags.length"
+                    class="caption grey--text"
+                  >None</span>
                 </div>
               </div>
 
               <div v-else>
-                <v-text-field v-model.trim="editForm.title" label="Title" />
-                <v-layout row wrap>
-                  <v-flex xs12 sm6 pr-sm-2>
-                    <v-select v-model="editForm.severity" :items="severities" label="Severity" />
+                <v-text-field
+                  v-model.trim="editForm.title"
+                  label="Title"
+                />
+                <v-layout
+                  row
+                  wrap
+                >
+                  <v-flex
+                    xs12
+                    sm6
+                    pr-sm-2
+                  >
+                    <v-select
+                      v-model="editForm.severity"
+                      :items="severities"
+                      label="Severity"
+                    />
                   </v-flex>
-                  <v-flex xs12 sm6 pl-sm-2>
-                    <v-combobox v-model="editForm.assignee" :items="assigneeNames" label="Assignee" clearable />
+                  <v-flex
+                    xs12
+                    sm6
+                    pl-sm-2
+                  >
+                    <v-combobox
+                      v-model="editForm.assignee"
+                      :items="assigneeNames"
+                      label="Assignee"
+                      clearable
+                    />
                   </v-flex>
                 </v-layout>
                 <v-combobox
@@ -191,12 +371,23 @@
                   deletable-chips
                   small-chips
                 />
-                <v-btn color="primary" small @click="saveEdit">Save Changes</v-btn>
+                <v-btn
+                  color="primary"
+                  small
+                  @click="saveEdit"
+                >
+                  Save Changes
+                </v-btn>
               </div>
             </v-card>
 
             <!-- Linked Alerts Sub-table -->
-            <v-toolbar flat dense color="grey lighten-4" class="mb-2">
+            <v-toolbar
+              flat
+              dense
+              color="grey lighten-4"
+              class="mb-2"
+            >
               <v-toolbar-title class="subheading">
                 Linked Alerts ({{ filteredAlerts.length }})
               </v-toolbar-title>
@@ -207,7 +398,12 @@
                 color="error"
                 @click="removeSelectedAlerts"
               >
-                <v-icon left small>link_off</v-icon>
+                <v-icon
+                  left
+                  small
+                >
+                  link_off
+                </v-icon>
                 REMOVE ({{ selectedAlerts.length }})
               </v-btn>
             </v-toolbar>
@@ -231,11 +427,20 @@
                   </td>
                   <td><span :class="['label', 'label-' + props.item.severity.toLowerCase()]">{{ props.item.severity | capitalize }}</span></td>
                   <td>{{ props.item.status | capitalize }}</td>
-                  <td><date-time :value="props.item.lastReceiveTime" format="mediumDate" /></td>
+                  <td>
+                    <date-time
+                      :value="props.item.lastReceiveTime"
+                      format="mediumDate"
+                    />
+                  </td>
                   <td>{{ props.item.duplicateCount }}</td>
                   <td>{{ props.item.customer || (props.item.attributes && props.item.attributes.location) || '—' }}</td>
                   <td>{{ (props.item.service || []).join(', ') }}</td>
-                  <td><router-link :to="'/alert/' + props.item.id">{{ props.item.resource }}</router-link></td>
+                  <td>
+                    <router-link :to="'/alert/' + props.item.id">
+                      {{ props.item.resource }}
+                    </router-link>
+                  </td>
                   <td>{{ props.item.event }}</td>
                   <td>{{ props.item.text }}</td>
                 </tr>
@@ -254,12 +459,20 @@
                 small
                 color="primary"
               >
-                <v-card flat class="pa-2 grey lighten-5">
+                <v-card
+                  flat
+                  class="pa-2 grey lighten-5"
+                >
                   <div class="caption grey--text">
                     <strong>{{ (entry.type || '').toUpperCase() }}</strong> • {{ entry.user }} •
-                    <date-time :value="entry.updateTime" format="longDate" />
+                    <date-time
+                      :value="entry.updateTime"
+                      format="longDate"
+                    />
                   </div>
-                  <div class="body-1 mt-1">{{ entry.text }}</div>
+                  <div class="body-1 mt-1">
+                    {{ entry.text }}
+                  </div>
                 </v-card>
               </v-timeline-item>
             </v-timeline>
@@ -268,22 +481,52 @@
       </v-tabs>
     </v-card>
 
-    <div v-else class="text-xs-center pa-5">
-      <v-progress-circular v-if="isLoading" indeterminate color="primary" />
-      <div v-else>Incident not found.</div>
+    <div
+      v-else
+      class="text-xs-center pa-5"
+    >
+      <v-progress-circular
+        v-if="isLoading"
+        indeterminate
+        color="primary"
+      />
+      <div v-else>
+        Incident not found.
+      </div>
     </div>
 
     <!-- Add Note Dialog -->
-    <v-dialog v-model="noteDialog" max-width="500px">
+    <v-dialog
+      v-model="noteDialog"
+      max-width="500px"
+    >
       <v-card>
-        <v-card-title class="title">Add Note</v-card-title>
+        <v-card-title class="title">
+          Add Note
+        </v-card-title>
         <v-card-text>
-          <v-textarea v-model.trim="noteText" label="Note" rows="3" autofocus />
+          <v-textarea
+            v-model.trim="noteText"
+            label="Note"
+            rows="3"
+            autofocus
+          />
         </v-card-text>
         <v-card-actions>
           <v-spacer />
-          <v-btn flat @click="noteDialog = false">{{ $t('Cancel') }}</v-btn>
-          <v-btn color="primary" :disabled="!noteText" @click="submitNote">Save Note</v-btn>
+          <v-btn
+            flat
+            @click="noteDialog = false"
+          >
+            {{ $t('Cancel') }}
+          </v-btn>
+          <v-btn
+            color="primary"
+            :disabled="!noteText"
+            @click="submitNote"
+          >
+            Save Note
+          </v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>

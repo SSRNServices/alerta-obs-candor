@@ -18,7 +18,12 @@
           small
           @click="openCreateDialog"
         >
-          <v-icon left small>add</v-icon>
+          <v-icon
+            left
+            small
+          >
+            add
+          </v-icon>
           {{ $t('AddIncident') }}
         </v-btn>
         <v-spacer />
@@ -144,7 +149,9 @@
                 title="Reopen"
                 @click.stop="quickAction(item, 'open')"
               >
-                <v-icon small>refresh</v-icon>
+                <v-icon small>
+                  refresh
+                </v-icon>
               </v-btn>
               <v-btn
                 v-else
@@ -154,7 +161,9 @@
                 title="Refresh"
                 @click.stop="fetchIncidents"
               >
-                <v-icon small>refresh</v-icon>
+                <v-icon small>
+                  refresh
+                </v-icon>
               </v-btn>
               <v-btn
                 v-if="item.status !== 'ack' && item.status !== 'closed'"
@@ -164,7 +173,9 @@
                 title="Ack"
                 @click.stop="quickAction(item, 'ack')"
               >
-                <v-icon small>check</v-icon>
+                <v-icon small>
+                  check
+                </v-icon>
               </v-btn>
               <v-btn
                 v-if="item.status !== 'closed'"
@@ -174,7 +185,9 @@
                 title="Close"
                 @click.stop="openCloseDialog(item)"
               >
-                <v-icon small>highlight_off</v-icon>
+                <v-icon small>
+                  highlight_off
+                </v-icon>
               </v-btn>
             </td>
           </tr>
@@ -190,10 +203,16 @@
       fixed
       width="320"
     >
-      <v-toolbar flat dense>
+      <v-toolbar
+        flat
+        dense
+      >
         <v-toolbar-title>{{ $t('Filters') }}</v-toolbar-title>
         <v-spacer />
-        <v-btn icon @click="filterDrawer = false">
+        <v-btn
+          icon
+          @click="filterDrawer = false"
+        >
           <v-icon>close</v-icon>
         </v-btn>
       </v-toolbar>
@@ -207,7 +226,9 @@
           @input="debouncedSearch"
         />
 
-        <div class="caption grey--text mb-1">{{ $t('Status') }}</div>
+        <div class="caption grey--text mb-1">
+          {{ $t('Status') }}
+        </div>
         <v-chip
           v-for="st in allStatuses"
           :key="st"
@@ -220,19 +241,57 @@
           {{ st | capitalize }}
         </v-chip>
 
-        <div class="caption grey--text mt-3 mb-1">{{ $t('DateTime') }}</div>
+        <div class="caption grey--text mt-3 mb-1">
+          {{ $t('DateTime') }}
+        </div>
         <v-btn-toggle
           v-model="datePreset"
           mandatory
           class="d-flex flex-wrap mb-2"
           @change="applyDatePreset"
         >
-          <v-btn flat small value="latest">Latest</v-btn>
-          <v-btn flat small value="1h">1h</v-btn>
-          <v-btn flat small value="6h">6h</v-btn>
-          <v-btn flat small value="24h">24h</v-btn>
-          <v-btn flat small value="7d">7d</v-btn>
-          <v-btn flat small value="custom">Custom</v-btn>
+          <v-btn
+            flat
+            small
+            value="latest"
+          >
+            Latest
+          </v-btn>
+          <v-btn
+            flat
+            small
+            value="1h"
+          >
+            1h
+          </v-btn>
+          <v-btn
+            flat
+            small
+            value="6h"
+          >
+            6h
+          </v-btn>
+          <v-btn
+            flat
+            small
+            value="24h"
+          >
+            24h
+          </v-btn>
+          <v-btn
+            flat
+            small
+            value="7d"
+          >
+            7d
+          </v-btn>
+          <v-btn
+            flat
+            small
+            value="custom"
+          >
+            Custom
+          </v-btn>
         </v-btn-toggle>
 
         <div v-if="datePreset === 'custom'">
@@ -267,20 +326,50 @@
     </v-navigation-drawer>
 
     <!-- Create Incident Dialog -->
-    <v-dialog v-model="createDialog" max-width="580px">
+    <v-dialog
+      v-model="createDialog"
+      max-width="580px"
+    >
       <v-card>
         <v-card-title class="title primary white--text py-2 px-3">
-          <incident-icon :size="20" class="mr-2" />
+          <incident-icon
+            :size="20"
+            class="mr-2"
+          />
           {{ $t('AddIncident') }}
         </v-card-title>
         <v-card-text class="pt-3">
-          <v-text-field v-model.trim="newInc.title" :label="$t('Title')" required />
-          <v-layout row wrap>
-            <v-flex xs12 sm6 pr-sm-2>
-              <v-select v-model="newInc.severity" :items="severities" :label="$t('Severity')" />
+          <v-text-field
+            v-model.trim="newInc.title"
+            :label="$t('Title')"
+            required
+          />
+          <v-layout
+            row
+            wrap
+          >
+            <v-flex
+              xs12
+              sm6
+              pr-sm-2
+            >
+              <v-select
+                v-model="newInc.severity"
+                :items="severities"
+                :label="$t('Severity')"
+              />
             </v-flex>
-            <v-flex xs12 sm6 pl-sm-2>
-              <v-combobox v-model="newInc.assignee" :items="assigneeNames" :label="$t('Assignee')" clearable />
+            <v-flex
+              xs12
+              sm6
+              pl-sm-2
+            >
+              <v-combobox
+                v-model="newInc.assignee"
+                :items="assigneeNames"
+                :label="$t('Assignee')"
+                clearable
+              />
             </v-flex>
           </v-layout>
           <v-combobox
@@ -292,20 +381,40 @@
             deletable-chips
             small-chips
           />
-          <v-textarea v-model.trim="newInc.note" :label="$t('InitialNote')" rows="2" />
+          <v-textarea
+            v-model.trim="newInc.note"
+            :label="$t('InitialNote')"
+            rows="2"
+          />
         </v-card-text>
         <v-card-actions>
           <v-spacer />
-          <v-btn flat @click="createDialog = false">{{ $t('Cancel') }}</v-btn>
-          <v-btn color="primary" :disabled="!newInc.title" @click="submitCreate">{{ $t('Save') }}</v-btn>
+          <v-btn
+            flat
+            @click="createDialog = false"
+          >
+            {{ $t('Cancel') }}
+          </v-btn>
+          <v-btn
+            color="primary"
+            :disabled="!newInc.title"
+            @click="submitCreate"
+          >
+            {{ $t('Save') }}
+          </v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
 
     <!-- Close Incident Dialog -->
-    <v-dialog v-model="closeDialog" max-width="480px">
+    <v-dialog
+      v-model="closeDialog"
+      max-width="480px"
+    >
       <v-card>
-        <v-card-title class="title">{{ $t('Close') }} Incident</v-card-title>
+        <v-card-title class="title">
+          {{ $t('Close') }} Incident
+        </v-card-title>
         <v-card-text>
           <v-textarea
             v-model.trim="closeText"
@@ -320,19 +429,37 @@
         </v-card-text>
         <v-card-actions>
           <v-spacer />
-          <v-btn flat @click="closeDialog = false">{{ $t('Cancel') }}</v-btn>
-          <v-btn color="success" @click="confirmClose">{{ $t('Close') }}</v-btn>
+          <v-btn
+            flat
+            @click="closeDialog = false"
+          >
+            {{ $t('Cancel') }}
+          </v-btn>
+          <v-btn
+            color="success"
+            @click="confirmClose"
+          >
+            {{ $t('Close') }}
+          </v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
 
     <!-- Linked Alerts Quick-View Dialog -->
-    <v-dialog v-model="alertsDialog" max-width="860px">
+    <v-dialog
+      v-model="alertsDialog"
+      max-width="860px"
+    >
       <v-card>
         <v-card-title class="title">
           Linked Alerts — {{ quickIncident.incidentCode }} {{ quickIncident.title }}
           <v-spacer />
-          <v-btn icon @click="alertsDialog = false"><v-icon>close</v-icon></v-btn>
+          <v-btn
+            icon
+            @click="alertsDialog = false"
+          >
+            <v-icon>close</v-icon>
+          </v-btn>
         </v-card-title>
         <v-card-text>
           <v-data-table
@@ -345,7 +472,11 @@
               <tr>
                 <td><span :class="['label', 'label-' + item.severity.toLowerCase()]">{{ item.severity | capitalize }}</span></td>
                 <td>{{ item.status | capitalize }}</td>
-                <td><router-link :to="'/alert/' + item.id">{{ item.resource }}</router-link></td>
+                <td>
+                  <router-link :to="'/alert/' + item.id">
+                    {{ item.resource }}
+                  </router-link>
+                </td>
                 <td>{{ item.event }}</td>
                 <td>{{ item.text }}</td>
               </tr>
