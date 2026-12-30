@@ -23,6 +23,25 @@ from state import StateStore
 logger = logging.getLogger(__name__)
 
 _UP_PORT_STATES = {"up"}
+_ADMIN_DOWN_STATES = {"down", "shutdown", "admin down", "administratively down", "disabled"}
+_PORT_SHUTDOWN_CLOSE_TEXT = "Port administratively shut down (ignored)"
+
+
+def _port_admin_status(port: dict[str, Any]) -> str:
+    raw = port.get("admin_status")
+    if raw in (None, ""):
+        raw = port.get("ifAdminStatus")
+    text = _clean_str(raw).lower()
+    if text in _ADMIN_DOWN_STATES:
+        return "down"
+    return text
+
+
+def _port_oper_status(port: dict[str, Any]) -> str:
+    raw = port.get("oper_status")
+    if raw in (None, ""):
+        raw = port.get("ifOperStatus")
+    return _clean_str(raw).lower()
 _DEFAULT_UPLINK_KEYWORD_RE = re.compile(
     r"(uplink|trunk|sfp|ten-?gig|10ge|xgig|10g|bgp|peer|olt|core|wan|isp|pop)",
     re.IGNORECASE,
@@ -395,6 +414,7 @@ def _build_port_alert_payload(
     config: Config,
     severity_override: str | None = None,
     reason: str | None = None,
+    text_override: str | None = None,
 ) -> dict[str, Any]:
     device_id = _clean_str(device.get("device_id") or port.get("device_id"))
     port_id = _clean_str(port.get("port_id"))
@@ -405,6 +425,8 @@ def _build_port_alert_payload(
     location = _clean_str(device.get("location"))
 
     text, value = format_port_description_and_value(if_alias, if_speed, is_up=is_up)
+    if text_override:
+        text = text_override
     if is_up:
         severity = "normal"
         raw_text = f"Port {if_name} ({if_alias}) cleared: {reason}" if reason else f"Port {if_name} ({if_alias}) is UP on {hostname}"
@@ -1106,12 +1128,19 @@ class ObserviumAlertaBridge:
                 device_state[device_id] = new_record
 
         # Ports & interface utilization (include all non-disabled devices so cached down trunks like ghitorni-dlf:Gi0/21 appear)
+        port_admin_by_device_iface: dict[tuple[str, str], str] = {}
         if self.config.monitor_ports or self.config.monitor_utilization:
-            self._sync_ports_and_utilization(devices_by_id, state, now, result)
+            port_admin_by_device_iface = self._sync_ports_and_utilization(devices_by_id, state, now, result)
 
         # Device health: CPU, memory pools, hardware sensors
         if self.config.monitor_health:
-            self._sync_health(up_devices_by_id, state, now, result)
+            self._sync_health(
+                up_devices_by_id,
+                state,
+                now,
+                result,
+                port_admin_by_device_iface=port_admin_by_device_iface,
+            )
 
         # Optional Observium alert_table sync (REST API or read-only DB)
         if self.config.monitor_alerts:
@@ -1159,14 +1188,15 @@ class ObserviumAlertaBridge:
         state: dict[str, Any],
         now: str,
         result: SyncCycleResult,
-    ) -> None:
+    ) -> dict[tuple[str, str], str]:
+        port_admin_by_device_iface: dict[tuple[str, str], str] = {}
         try:
             ports = self.observium.fetch_ports()
         except ObserviumClientError as exc:
             err = f"Failed to fetch ports from Observium: {exc}"
             logger.error(err)
             result.errors.append(err)
-            return
+            return port_admin_by_device_iface
 
         include_re = self.config.compiled_port_include
         ignore_re = self.config.compiled_port_ignore
@@ -1185,17 +1215,19 @@ class ObserviumAlertaBridge:
             if device is None:
                 continue
             device_id = _clean_str(device.get("device_id")) or device_id
+            if_name = _port_display_name(port)
+            admin_status = _port_admin_status(port)
+            if if_name and admin_status:
+                port_admin_by_device_iface[(device_id, if_name.lower())] = admin_status
             if not _port_matches_filters(port, include_re, ignore_re):
                 continue
 
             key = f"{device_id}:{port_id}"
-            admin_status = _clean_str(port.get("ifAdminStatus")).lower()
-            oper_status = _clean_str(port.get("ifOperStatus")).lower()
-            if_name = _port_display_name(port)
+            oper_status = _port_oper_status(port)
             hostname = _upper_name(device.get("hostname")) or f"DEVICE-{device_id}"
 
-            # Skip administratively shut down ports (clear prior open alerts if any)
-            if admin_status and admin_status not in _UP_PORT_STATES:
+            # Skip administratively shut down ports by default (auto-close prior open alerts if any)
+            if self.config.ignore_shutdown_ports and admin_status and admin_status not in _UP_PORT_STATES:
                 prev_port = port_state.get(key)
                 if isinstance(prev_port, dict) and prev_port.get("is_up") is False:
                     payload = _build_port_alert_payload(
@@ -1204,6 +1236,7 @@ class ObserviumAlertaBridge:
                         is_up=True,
                         config=self.config,
                         reason=f"administratively {admin_status}",
+                        text_override=_PORT_SHUTDOWN_CLOSE_TEXT,
                     )
                     try:
                         self.alerta.send_alert(payload)
@@ -1334,12 +1367,16 @@ class ObserviumAlertaBridge:
                 else:
                     util_state[key] = new_util_rec
 
+        return port_admin_by_device_iface
+
     def _sync_health(
         self,
         up_devices_by_id: dict[str, dict[str, Any]],
         state: dict[str, Any],
         now: str,
         result: SyncCycleResult,
+        *,
+        port_admin_by_device_iface: dict[tuple[str, str], str] | None = None,
     ) -> None:
         try:
             health = self.observium.fetch_health()
@@ -1470,6 +1507,24 @@ class ObserviumAlertaBridge:
             key = f"{device_id}:{sensor_id}"
             prev = sensor_state.get(key)
             prev_sev = prev.get("severity") if isinstance(prev, dict) else None
+
+            # Safety guard: suppress optical/port sensor alerts while the matching switch port is administratively shut
+            if self.config.ignore_shutdown_ports and port_admin_by_device_iface:
+                descr_tokens = _clean_str(sensor.get("descr")).split()
+                iface_token = descr_tokens[0].lower() if descr_tokens else ""
+                if iface_token and port_admin_by_device_iface.get((device_id, iface_token)) == "down":
+                    if prev_sev not in (None, "normal"):
+                        close_payload = _build_sensor_alert_payload(sensor, device, severity="normal", config=self.config)
+                        close_payload["text"] = f"{_clean_str(sensor.get('descr')) or sensor_id} — Port administratively shut down (ignored)"
+                        try:
+                            self.alerta.send_alert(close_payload)
+                            result.recoveries_sent += 1
+                            sensor_state.pop(key, None)
+                        except AlertaClientError as exc:
+                            err = f"Failed to clear SensorAlert for shut port {key}: {exc}"
+                            logger.error(err)
+                            result.errors.append(err)
+                    continue
 
             if raw_state == "critical":
                 new_sev = "critical"

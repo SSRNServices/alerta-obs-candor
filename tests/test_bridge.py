@@ -1282,4 +1282,156 @@ def test_lookup_sensor_fallback_when_missing_in_cache() -> None:
     assert client.lookup_sensor("9999", device_id="21", sensor_class="dbm") is None
 
 
+def test_parse_ports_html_populates_admin_and_oper_status() -> None:
+    html_snippet = """
+    <table>
+      <tr class="disabled">
+        <td></td><td></td>
+        <td><a href="device/device=10/" data-eid="10" data-etype="device">10g-devla</a></td>
+        <td><a href="device/device=10/tab=port/port=268/" data-eid="268" data-etype="port">10GE1/0/3</a><br /><span class="em">SHUT-LINK</span></td>
+        <td>0bps<br />0bps</td><td>0%<br />0%</td><td>0pps<br />0pps</td><td>10Gbps<br />1500</td><td>Ethernet</td>
+      </tr>
+      <tr class="error">
+        <td></td><td></td>
+        <td><a href="device/device=10/" data-eid="10" data-etype="device">10g-devla</a></td>
+        <td><a href="device/device=10/tab=port/port=269/" data-eid="269" data-etype="port">10GE1/0/4</a><br /><span class="em">TRUNK-BACKUP</span></td>
+        <td>0bps<br />0bps</td><td>0%<br />0%</td><td>0pps<br />0pps</td><td>10Gbps<br />1500</td><td>Shutdown</td>
+      </tr>
+      <tr class="error">
+        <td></td><td></td>
+        <td><a href="device/device=10/" data-eid="10" data-etype="device">10g-devla</a></td>
+        <td><a href="device/device=10/tab=port/port=270/" data-eid="270" data-etype="port">10GE1/0/5</a><br /><span class="em">TEMP-SHUTDOWN-LATER</span></td>
+        <td>0bps<br />0bps</td><td>0%<br />0%</td><td>0pps<br />0pps</td><td>10Gbps<br />1500</td><td>Ethernet</td>
+      </tr>
+      <tr class="ok">
+        <td></td><td></td>
+        <td><a href="device/device=10/" data-eid="10" data-etype="device">10g-devla</a></td>
+        <td><a href="device/device=10/tab=port/port=271/" data-eid="271" data-etype="port">10GE1/0/6</a><br /><span class="em">ACTIVE-UPLINK</span></td>
+        <td>10Mbps<br />10Mbps</td><td>1%<br />1%</td><td>1kpps<br />1kpps</td><td>10Gbps<br />1500</td><td>Ethernet</td>
+      </tr>
+    </table>
+    """
+    ports = {p["port_id"]: p for p in parse_ports_html(html_snippet)}
+    assert (ports["268"]["admin_status"], ports["268"]["oper_status"]) == ("down", "down")
+    assert (ports["269"]["admin_status"], ports["269"]["oper_status"]) == ("down", "down")
+    # Word 'SHUTDOWN' inside ifAlias must NOT falsely mark an admin-up error port as shut
+    assert (ports["270"]["admin_status"], ports["270"]["oper_status"]) == ("up", "down")
+    assert (ports["271"]["admin_status"], ports["271"]["oper_status"]) == ("up", "up")
+
+
+def test_ignore_shutdown_ports_lifecycle_and_auto_close(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path, monitor_ports=True, ignore_shutdown_ports=True)
+    assert cfg.ignore_shutdown_ports is True
+    obs, alerta = _make_mock_clients()
+    obs.fetch_devices.return_value = [
+        {"device_id": "10", "hostname": "10g-devla", "status": "1", "location": "Delhi NCR", "disabled": "0"}
+    ]
+
+    # 1) Shut port from the start -> completely ignored (0 alerts)
+    obs.fetch_ports.return_value = [
+        {
+            "port_id": "268",
+            "device_id": "10",
+            "ifName": "10GE1/0/3",
+            "ifAlias": "TRUNK-TO-OM-TOWER",
+            "admin_status": "down",
+            "oper_status": "down",
+        }
+    ]
+    bridge = ObserviumAlertaBridge(cfg, obs, alerta, StateStore(cfg.state_file))
+    r1 = bridge.run_cycle()
+    assert r1.alerts_sent == 0
+    assert r1.recoveries_sent == 0
+
+    # 2) Port re-enabled (no shutdown) while still operationally down -> fires port-down alert
+    obs.fetch_ports.return_value[0]["admin_status"] = "up"
+    obs.fetch_ports.return_value[0]["oper_status"] = "down"
+    r2 = bridge.run_cycle()
+    assert r2.alerts_sent == 1
+    p_down = alerta.send_alert.call_args[0][0]
+    assert p_down["severity"] == "critical"
+    assert p_down["text"] == "Switch Trunk Port DOWN"
+
+    # 3) Engineer runs 'shutdown' on the port -> auto-closes existing open alert cleanly
+    obs.fetch_ports.return_value[0]["admin_status"] = "down"
+    obs.fetch_ports.return_value[0]["oper_status"] = "down"
+    r3 = bridge.run_cycle()
+    assert r3.alerts_sent == 0
+    assert r3.recoveries_sent == 1
+    p_close = alerta.send_alert.call_args[0][0]
+    assert p_close["severity"] == "normal"
+    assert p_close["text"] == "Port administratively shut down (ignored)"
+
+    # 4) Port re-enabled cleanly (admin up, oper up) -> stays quiet
+    obs.fetch_ports.return_value[0]["admin_status"] = "up"
+    obs.fetch_ports.return_value[0]["oper_status"] = "up"
+    r4 = bridge.run_cycle()
+    assert r4.alerts_sent == 0
+    assert r4.recoveries_sent == 0
+
+    # 5) Port goes down then comes up cleanly -> closes alert normally
+    obs.fetch_ports.return_value[0]["oper_status"] = "down"
+    assert bridge.run_cycle().alerts_sent == 1
+    obs.fetch_ports.return_value[0]["oper_status"] = "up"
+    r6 = bridge.run_cycle()
+    assert r6.recoveries_sent == 1
+    assert alerta.send_alert.call_args[0][0]["severity"] == "normal"
+
+
+def test_linked_sensor_suppressed_on_shutdown_port_and_resumes(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path, monitor_ports=True, monitor_health=True, ignore_shutdown_ports=True)
+    obs, alerta = _make_mock_clients()
+    obs.fetch_devices.return_value = [
+        {"device_id": "21", "hostname": "40g-khora-pop", "status": "1", "location": "Delhi NCR", "disabled": "0"}
+    ]
+    obs.fetch_ports.return_value = [
+        {
+            "port_id": "100",
+            "device_id": "21",
+            "ifName": "10GE1/0/1",
+            "ifAlias": "UPLINK-POP",
+            "admin_status": "down",
+            "oper_status": "down",
+        }
+    ]
+    obs.fetch_health.return_value = {
+        "processors": [],
+        "mempools": [],
+        "sensors": [
+            {
+                "sensor_id": "203",
+                "device_id": "21",
+                "sensor_class": "dbm",
+                "descr": "10GE1/0/1 Rx Power (Syrotech GOXS-BI5312-40D)",
+                "current_value": "-40.00 dBm",
+                "value_raw": "-40.00 dBm",
+                "value_num": -40.0,
+                "limit_low": "-27.21 dBm",
+                "limit_low_num": -27.21,
+                "breach_direction": "Low",
+                "state": "critical",
+            }
+        ],
+    }
+
+    bridge = ObserviumAlertaBridge(cfg, obs, alerta, StateStore(cfg.state_file))
+    # Port shut -> both port alert AND linked sensor alert suppressed
+    r1 = bridge.run_cycle()
+    assert r1.alerts_sent == 0
+    assert r1.recoveries_sent == 0
+
+    # Port re-enabled (no shutdown, still down) -> both port & sensor alert resume
+    obs.fetch_ports.return_value[0]["admin_status"] = "up"
+    r2 = bridge.run_cycle()
+    assert r2.alerts_sent == 2
+    events = {c[0][0]["event"] for c in alerta.send_alert.call_args_list}
+    assert events == {"10GE1/0/1", "SensorAlert"}
+
+    # Port shut again -> both open alerts auto-close
+    obs.fetch_ports.return_value[0]["admin_status"] = "down"
+    r3 = bridge.run_cycle()
+    assert r3.recoveries_sent == 2
+    assert all(c[0][0]["severity"] == "normal" for c in alerta.send_alert.call_args_list[-2:])
+
+
 

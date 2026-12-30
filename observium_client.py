@@ -100,13 +100,47 @@ def clean_location(raw: Any) -> str:
     return loc
 
 
-def _normalize_record_names(item: dict[str, Any]) -> dict[str, Any]:
+_ADMIN_DOWN_VALUES = {"down", "shutdown", "admin down", "administratively down", "disabled"}
+_ADMIN_DOWN_LABEL_RE = re.compile(r"^(?:shutdown|admin\s*down|administratively\s*down|disabled)$", re.IGNORECASE)
+_PAGENO_LINK_RE = re.compile(r'href="(ports/[^"]*pageno=(\d+)[^"]*)"', re.IGNORECASE)
+
+
+def _normalize_admin_status(raw: Any) -> str:
+    text = str(raw or "").strip().lower()
+    if text in _ADMIN_DOWN_VALUES:
+        return "down"
+    if text in {"up", "enabled", "ok"}:
+        return "up"
+    return text
+
+
+def _normalize_oper_status(raw: Any) -> str:
+    text = str(raw or "").strip().lower()
+    if text in {"down", "lowerlayerdown", "notpresent", "dormant", "error"}:
+        return "down"
+    if text in {"up", "ok"}:
+        return "up"
+    return text
+
+
+def _normalize_record_names(item: dict[str, Any], *, is_port: bool = False) -> dict[str, Any]:
     if item.get("hostname") not in (None, ""):
         item["hostname"] = _upper_hostname(item["hostname"])
     if item.get("sysName") not in (None, ""):
         item["sysName"] = _upper_hostname(item["sysName"])
     if "location" in item:
         item["location"] = clean_location(item.get("location"))
+    if is_port:
+        admin_raw = item.get("admin_status") if item.get("admin_status") not in (None, "") else item.get("ifAdminStatus")
+        oper_raw = item.get("oper_status") if item.get("oper_status") not in (None, "") else item.get("ifOperStatus")
+        if admin_raw not in (None, ""):
+            admin_norm = _normalize_admin_status(admin_raw)
+            item["admin_status"] = admin_norm
+            item["ifAdminStatus"] = admin_norm
+        if oper_raw not in (None, ""):
+            oper_norm = _normalize_oper_status(oper_raw)
+            item["oper_status"] = oper_norm
+            item["ifOperStatus"] = oper_norm
     return item
 
 
@@ -123,8 +157,9 @@ def _extract_collection(payload: Any, key: str) -> list[dict[str, Any]]:
     raw = payload.get(key)
     if raw is None:
         return []
+    is_port = key == "ports"
     if isinstance(raw, list):
-        return [_normalize_record_names(dict(item)) for item in raw if isinstance(item, dict)]
+        return [_normalize_record_names(dict(item), is_port=is_port) for item in raw if isinstance(item, dict)]
     if isinstance(raw, dict):
         items: list[dict[str, Any]] = []
         for map_key, value in raw.items():
@@ -138,7 +173,7 @@ def _extract_collection(payload: Any, key: str) -> list[dict[str, Any]]:
             }.get(key)
             if id_field and item.get(id_field) in (None, ""):
                 item[id_field] = str(map_key)
-            items.append(_normalize_record_names(item))
+            items.append(_normalize_record_names(item, is_port=is_port))
         return items
     raise ObserviumClientError(f"Unexpected Observium '{key}' type: {type(raw).__name__}")
 
@@ -455,20 +490,29 @@ def parse_ports_html(
         cls_match = _CLASS_RE.search(attrs)
         row_classes = set(cls_match.group(1).lower().split() if cls_match else [])
 
-        if "disabled" in row_classes or "ignore" in row_classes:
+        tds = _TD_RE.findall(inner)
+        # Check explicit short status badges (outside ifAlias/description) for shutdown/admin-down
+        has_shutdown_badge = False
+        for idx, td in enumerate(tds):
+            if 'data-etype="port"' in td or 'data-etype="device"' in td:
+                continue
+            for line in _cell_lines(td):
+                if _ADMIN_DOWN_LABEL_RE.match(line):
+                    has_shutdown_badge = True
+                    break
+            if has_shutdown_badge:
+                break
+
+        if row_classes & {"disabled", "ignore", "ignored", "shutdown"} or has_shutdown_badge:
             admin_status = "down"
             oper_status = "down"
-        elif row_classes & {"error", "down"}:
-            admin_status = "up"
-            oper_status = "down"
-        elif "warning" in row_classes:
+        elif row_classes & {"error", "down", "warning"}:
             admin_status = "up"
             oper_status = "down"
         else:
             admin_status = "up"
             oper_status = "up"
 
-        tds = _TD_RE.findall(inner)
         hostname = _upper_hostname(default_hostname)
         if len(tds) > 2:
             _, parsed_host = _extract_device_link(tds[2])
@@ -531,6 +575,8 @@ def parse_ports_html(
                 "ifAlias": if_alias,
                 "ifAdminStatus": admin_status,
                 "ifOperStatus": oper_status,
+                "admin_status": admin_status,
+                "oper_status": oper_status,
                 "ifSpeed": if_speed,
                 "in_rate": in_rate,
                 "out_rate": out_rate,
@@ -940,8 +986,31 @@ class ObserviumClient:
             return self._update_device_cache(self._fetch_devices_via_html())
 
     def fetch_ports_html(self) -> list[dict[str, Any]]:
-        body = self._get_html("/ports/format=list_basic/pagesize=500/")
-        return parse_ports_html(body)
+        first_body = self._get_html("/ports/format=list_basic/pagesize=1000/")
+        all_ports: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+
+        def _merge(page_html: str) -> None:
+            for p in parse_ports_html(page_html):
+                key = (str(p.get("device_id") or ""), str(p.get("port_id") or ""))
+                if key not in seen:
+                    seen.add(key)
+                    all_ports.append(p)
+
+        _merge(first_body)
+
+        # Follow pagination links if more than 1000 ports exist (capped for safety)
+        page_urls: dict[int, str] = {}
+        for href, pno in _PAGENO_LINK_RE.findall(first_body):
+            try:
+                page_num = int(pno)
+            except ValueError:
+                continue
+            if page_num > 1 and page_num not in page_urls and "sort_order" not in href:
+                page_urls[page_num] = "/" + href.lstrip("/")
+        for page_num in sorted(page_urls)[:20]:
+            _merge(self._get_html(page_urls[page_num]))
+        return all_ports
 
     def fetch_device_ports(self, device: dict[str, Any]) -> list[dict[str, Any]]:
         device_id = str(device.get("device_id") or "")

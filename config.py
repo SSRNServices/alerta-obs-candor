@@ -111,6 +111,7 @@ class Config:
 
     # Ports & links
     monitor_ports: bool = True
+    ignore_shutdown_ports: bool = True
     port_include_regex: str | None = None
     port_ignore_regex: str | None = None
     critical_port_regex: str | None = DEFAULT_CRITICAL_PORT_REGEX
@@ -267,6 +268,7 @@ class Config:
             skip_ignored_devices=_parse_bool(source.get("SKIP_IGNORED_DEVICES"), False),
             send_initial_recovery=_parse_bool(source.get("SEND_INITIAL_RECOVERY"), False),
             monitor_ports=_parse_bool(source.get("MONITOR_PORTS"), True),
+            ignore_shutdown_ports=_parse_bool(source.get("IGNORE_SHUTDOWN_PORTS"), True),
             port_include_regex=port_include,
             port_ignore_regex=port_ignore,
             critical_port_regex=critical_port,
