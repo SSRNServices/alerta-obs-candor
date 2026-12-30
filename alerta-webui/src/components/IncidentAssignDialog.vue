@@ -47,7 +47,7 @@
             v-model.trim="title"
             :label="$t('Title')"
             required
-            outlined
+            outline
             autofocus
           />
           <v-layout row wrap>

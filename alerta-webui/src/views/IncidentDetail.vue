@@ -122,7 +122,7 @@
         <!-- DETAILS TAB -->
         <v-tab-item>
           <div class="pa-3">
-            <v-card outlined class="pa-3 mb-3">
+            <v-card outline class="pa-3 mb-3">
               <div v-if="!editing">
                 <v-layout row wrap align-center>
                   <v-flex xs12 sm8 class="d-flex align-center">
@@ -256,7 +256,7 @@
               >
                 <v-card flat class="pa-2 grey lighten-5">
                   <div class="caption grey--text">
-                    <strong>{{ entry.type | uppercase }}</strong> • {{ entry.user }} •
+                    <strong>{{ (entry.type || '').toUpperCase() }}</strong> • {{ entry.user }} •
                     <date-time :value="entry.updateTime" format="longDate" />
                   </div>
                   <div class="body-1 mt-1">{{ entry.text }}</div>
