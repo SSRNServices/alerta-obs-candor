@@ -26,7 +26,10 @@ services:
         max-file: "3"
 
   alerta-obs-api:
-    image: alerta/alerta-web:latest
+    build:
+      context: .
+      dockerfile: alerta-server/Dockerfile
+    image: candor-alerta-obs-api:latest
     container_name: alerta-obs-api
     restart: unless-stopped
     depends_on:
@@ -70,7 +73,7 @@ services:
   alerta-obs-ui:
     build:
       context: .
-      dockerfile: ui/Dockerfile
+      dockerfile: alerta-webui/Dockerfile
     image: candor-alerta-obs-ui:latest
     container_name: alerta-obs-ui
     restart: unless-stopped

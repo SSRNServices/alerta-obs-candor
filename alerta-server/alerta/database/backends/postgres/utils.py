@@ -1,0 +1,594 @@
+from collections import namedtuple
+from typing import Any, Dict  # noqa
+
+import pytz
+from pyparsing import ParseException
+from werkzeug.datastructures import MultiDict
+
+from alerta.exceptions import ApiError
+from alerta.models.blackout import BlackoutStatus
+from alerta.models.key import ApiKeyStatus
+from alerta.utils.format import DateTime
+
+from .queryparser import QueryParser
+
+Query = namedtuple('Query', ['where', 'vars', 'sort', 'group'])
+Query.__new__.__defaults__ = ('1=1', {}, '(select 1)', 'status')  # type: ignore
+
+
+EXCLUDE_FROM_QUERY = [
+    '_', 'callback', 'token', 'api-key', 'q', 'q.df', 'id', 'from-date', 'to-date',
+    'sort-by', 'group-by', 'page', 'page-size', 'limit', 'show-raw-data', 'show-history', 'search'
+]
+
+
+class QueryBuilder:
+
+    @staticmethod
+    def sort_by_columns(params, valid_params, qvars):
+
+        sort = list()
+        if params.get('sort-by', None):
+            for sort_by in params.getlist('sort-by'):
+                reverse = 1
+                attribute = None
+                if sort_by.startswith('-'):
+                    reverse = -1
+                    sort_by = sort_by[1:]
+                if sort_by.startswith('attributes.'):
+                    attribute = sort_by.split('.')[1]
+                    sort_by = 'attributes'
+                valid_sort_params = [k for k, v in valid_params.items() if v[1]]
+                if sort_by not in valid_sort_params:
+                    raise ApiError(f"Sorting by '{sort_by}' field not supported.", 400)
+                _, column, direction = valid_params[sort_by]
+                direction = 'ASC' if direction * reverse == 1 else 'DESC'
+                if attribute:
+                    name = f'sort_attr_{len(sort)}'
+                    qvars[name] = attribute
+                    sort.append(f'attributes->%({name})s {direction}')
+                else:
+                    sort.append(f'{column} {direction}')
+        else:
+            sort.append('(select 1)')
+        return sort
+
+    @staticmethod
+    def filter_query(params, valid_params, query, qvars):
+
+        for field in params.keys():
+            if field.replace('!', '').split('.')[0] in EXCLUDE_FROM_QUERY:  # eg. "attributes.foo!=bar" => 'attributes'
+                continue
+            valid_filter_params = [k for k, v in valid_params.items() if v[0]]
+            if field.replace('!', '').split('.')[0] not in valid_filter_params:
+                raise ApiError(f'Invalid filter parameter: {field}', 400)
+            column, _, _ = valid_params[field.replace('!', '').split('.')[0]]
+            value = params.getlist(field)
+
+            if field in ['service', 'tags', 'roles', 'scopes']:
+                query.append('AND {0} && %({0})s'.format(column))
+                qvars[column] = value
+            elif field.startswith('attributes.'):
+                attribute = field.replace('attributes.', '')
+                name = f'attr_{len(qvars)}'
+                query.append(f'AND attributes @> %({name})s')
+                qvars[name] = {attribute: value[0]}
+            elif len(value) == 1:
+                value = value[0]
+                if field.endswith('!'):
+                    if value.startswith('~'):
+                        query.append('AND NOT "{0}" ILIKE %(not_{0})s'.format(column))
+                        qvars['not_' + column] = '%' + value[1:] + '%'
+                    else:
+                        query.append('AND "{0}"!=%(not_{0})s'.format(column))
+                        qvars['not_' + column] = value
+                else:
+                    if value.startswith('~'):
+                        query.append('AND "{0}" ILIKE %({0})s'.format(column))
+                        qvars[column] = '%' + value[1:] + '%'
+                    else:
+                        query.append('AND "{0}"=%({0})s'.format(column))
+                        qvars[column] = value
+            else:
+                if field.endswith('!'):
+                    if '~' in [v[0] for v in value]:
+                        query.append('AND "{0}" !~* (%(not_regex_{0})s)'.format(column))
+                        qvars['not_regex_' + column] = '|'.join([v.lstrip('~') for v in value])
+                    else:
+                        query.append('AND NOT "{0}"=ANY(%(not_{0})s)'.format(column))
+                        qvars['not_' + column] = value
+                else:
+                    if '~' in [v[0] for v in value]:
+                        query.append('AND "{0}" ~* (%(regex_{0})s)'.format(column))
+                        qvars['regex_' + column] = '|'.join([v.lstrip('~') for v in value])
+                    else:
+                        query.append('AND "{0}"=ANY(%({0})s)'.format(column))
+                        qvars[column] = value
+        return query, qvars
+
+
+class Alerts(QueryBuilder):
+
+    VALID_PARAMS = {
+        # field (column, sort-by, direction)
+        'id': ('id', None, 0),
+        'resource': ('resource', 'resource', 1),
+        'event': ('event', 'event', 1),
+        'environment': ('environment', 'environment', 1),
+        'severity': ('severity', 's.code', 1),
+        'correlate': ('correlate', 'correlate', 1),
+        'status': ('status', 'st.state', 1),
+        'service': ('service', 'service', 1),
+        'group': ('group', '"group"', 1),
+        'value': ('value', 'value', 1),
+        'text': ('text', 'text', 1),
+        'tag': ('tags', None, 0),  # filter
+        'tags': (None, 'tags', 1),  # sort-by
+        'attributes': ('attributes', 'attributes', 1),
+        'origin': ('origin', 'origin', 1),
+        'type': ('event_type', 'event_type', 1),
+        'createTime': ('create_time', 'create_time', -1),
+        'timeout': ('timeout', 'timeout', 1),
+        'rawData': ('raw_data', 'raw_data', 1),
+        'customer': ('customer', 'customer', 1),
+        'duplicateCount': ('duplicate_count', 'duplicate_count', 1),
+        'repeat': ('repeat', 'repeat', 1),
+        'previousSeverity': ('previous_severity', 'previous_severity', 1),
+        'trendIndication': ('trend_indication', 'trend_indication', 1),
+        'receiveTime': ('receive_time', 'receive_time', -1),
+        'lastReceiveId': ('last_receive_id', 'last_receive_id', 1),
+        'lastReceiveTime': ('last_receive_time', 'last_receive_time', -1),
+        'updateTime': ('update_time', 'update_time', -1),
+        'incidentId': ('incident_id', 'incident_id', 1),
+        'incidentTitle': ('incident_title', 'incident_title', 1),
+        'incidentCode': ('incident_code', 'incident_code', 1),
+    }
+
+    GROUP_BY = [
+        'resource', 'event', 'environment', 'severity', 'correlate', 'status', 'service',
+        'group', 'value', 'text', 'tags', 'origin', 'type', 'customer'
+    ]
+
+    @staticmethod
+    def from_params(params: MultiDict, customers=None, query_time=None):
+
+        # ?q=
+        if params.get('q', None):
+            try:
+                parser = QueryParser()
+                parsed_query, parsed_vars = parser.parse(
+                    query=params['q'],
+                    default_field=params.get('q.df')
+                )
+                query = [parsed_query]
+                qvars = dict(parsed_vars)  # type: Dict[str, Any]
+            except ParseException as e:
+                raise ApiError('Failed to parse query string.', 400, [e])
+        else:
+            query = ['1=1']
+            qvars = dict()
+
+        # customer
+        if customers:
+            query.append('AND customer=ANY(%(customers)s)')
+            qvars['customers'] = customers
+
+        # from-date, to-date
+        from_date = params.get('from-date', default=None, type=DateTime.parse)
+        to_date = params.get('to-date', default=query_time, type=DateTime.parse)
+
+        if from_date:
+            query.append('AND last_receive_time > %(from_date)s')
+            qvars['from_date'] = from_date.replace(tzinfo=pytz.utc)
+        if to_date:
+            query.append('AND last_receive_time <= %(to_date)s')
+            qvars['to_date'] = to_date.replace(tzinfo=pytz.utc)
+
+        # duplicateCount, repeat
+        if params.get('duplicateCount', None):
+            query.append('AND duplicate_count=%(duplicate_count)s')
+            qvars['duplicate_count'] = params.get('duplicateCount', int)
+        if params.get('repeat', None):
+            query.append('AND repeat=%(repeat)s')
+            qvars['repeat'] = params.get('repeat', default=True, type=lambda x: x.lower()
+                                         in ['true', 't', '1', 'yes', 'y', 'on'])
+        # id
+        ids = params.getlist('id')
+        if len(ids) == 1:
+            query.append('AND (alerts.id LIKE %(id)s OR last_receive_id LIKE %(id)s)')
+            qvars['id'] = ids[0] + '%'
+        elif ids:
+            query.append('AND (id ~* (%(regex_id)s) OR last_receive_id ~* (%(regex_id)s))')
+            qvars['regex_id'] = '|'.join(['^' + i for i in ids])
+
+        # search: case-insensitive substring of any of these fields or an attribute value
+        if params.get('search', None):
+            query.append(
+                'AND (alerts.resource ILIKE %(search)s OR alerts.event ILIKE %(search)s'
+                ' OR alerts.environment ILIKE %(search)s OR array_to_string(alerts.service, chr(31)) ILIKE %(search)s'
+                ' OR alerts."group" ILIKE %(search)s OR alerts.value ILIKE %(search)s OR alerts.text ILIKE %(search)s'
+                ' OR alerts.origin ILIKE %(search)s OR alerts.type ILIKE %(search)s OR alerts.customer ILIKE %(search)s'
+                ' OR array_to_string(alerts.tags, chr(31)) ILIKE %(search)s'
+                ' OR EXISTS (SELECT 1 FROM jsonb_each_text(alerts.attributes) a WHERE a.value ILIKE %(search)s))'
+            )
+            escaped = params['search'].replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            qvars['search'] = f'%{escaped}%'
+
+        # filter, sort-by, group-by
+        query, qvars = QueryBuilder.filter_query(params, Alerts.VALID_PARAMS, query, qvars)
+        sort = QueryBuilder.sort_by_columns(params, Alerts.VALID_PARAMS, qvars)
+        group = params.getlist('group-by')
+        for g in group:
+            if g not in Alerts.GROUP_BY:
+                raise ApiError(f"Grouping by '{g}' field not supported.", 400)
+
+        return Query(where='\n'.join(query), vars=qvars, sort=','.join(sort), group=group)
+
+
+
+class Incidents(QueryBuilder):
+
+    VALID_PARAMS = {
+        # field (column, sort-by, direction)
+        'id': ('i.id::text', 'i.id', 1),
+        'incidentCode': ('i.incident_code', 'i.incident_code', 1),
+        'title': ('i.title', 'i.title', 1),
+        'severity': ('i.severity', 's.code', 1),
+        'status': ('i.status', 'i.status', 1),
+        'assignee': ('i.assignee', 'i.assignee', 1),
+        'tag': ('i.tags', None, 0),
+        'tags': (None, 'i.tags', 1),
+        'createTime': ('i.create_time', 'i.create_time', -1),
+        'updateTime': ('i.update_time', 'i.update_time', -1),
+        'lastReceiveTime': ('i.last_receive_time', 'i.last_receive_time', -1),
+        'alertCount': (None, 'alert_count', -1),
+    }
+
+    @staticmethod
+    def from_params(params: MultiDict, customers=None, query_time=None):
+        query = ['1=1']
+        qvars: Dict[str, Any] = {}
+
+        # Text search (?q= or ?text=)
+        search = (params.get('q') or params.get('text') or '').strip()
+        if search:
+            escaped = search.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            query.append(
+                "AND (i.title ILIKE %(inc_search)s OR COALESCE(i.incident_code, '') ILIKE %(inc_search)s"
+                " OR COALESCE(i.assignee, '') ILIKE %(inc_search)s"
+                " OR array_to_string(COALESCE(i.tags, '{}'), ' ') ILIKE %(inc_search)s"
+                " OR COALESCE(i.notes::text, '') ILIKE %(inc_search)s)"
+            )
+            qvars['inc_search'] = f'%{escaped}%'
+
+        # Date range on last_receive_time
+        from_date = params.get('from-date', default=None, type=DateTime.parse)
+        to_date = params.get('to-date', default=query_time, type=DateTime.parse)
+        if from_date:
+            query.append('AND i.last_receive_time >= %(from_date)s')
+            qvars['from_date'] = from_date.replace(tzinfo=pytz.utc)
+        if to_date:
+            query.append('AND i.last_receive_time <= %(to_date)s')
+            qvars['to_date'] = to_date.replace(tzinfo=pytz.utc)
+
+        # id / incidentCode
+        ids = params.getlist('id')
+        if ids:
+            query.append('AND i.id::text = ANY(%(inc_ids)s)')
+            qvars['inc_ids'] = ids
+        codes = [c.lower() for c in params.getlist('incidentCode') if c]
+        if codes:
+            query.append('AND LOWER(i.incident_code) = ANY(%(inc_codes)s)')
+            qvars['inc_codes'] = codes
+
+        # title
+        titles = params.getlist('title')
+        if titles:
+            query.append('AND i.title ILIKE %(inc_title)s')
+            qvars['inc_title'] = f'%{titles[0]}%'
+
+        # severity
+        sevs = [s.lower() for s in params.getlist('severity') if s]
+        if sevs:
+            query.append('AND i.severity = ANY(%(inc_severities)s)')
+            qvars['inc_severities'] = sevs
+
+        # status
+        statuses = [s.lower() for s in params.getlist('status') if s]
+        if statuses:
+            query.append('AND i.status = ANY(%(inc_statuses)s)')
+            qvars['inc_statuses'] = statuses
+
+        # assignee (supports __unassigned__)
+        assignees = params.getlist('assignee')
+        if assignees:
+            clauses = []
+            named = []
+            for a in assignees:
+                if a == '__unassigned__':
+                    clauses.append("(i.assignee IS NULL OR i.assignee = '')")
+                elif a:
+                    named.append(a)
+            if named:
+                clauses.append('i.assignee = ANY(%(inc_assignees)s)')
+                qvars['inc_assignees'] = named
+            if clauses:
+                query.append('AND (' + ' OR '.join(clauses) + ')')
+
+        # tags
+        filter_tags = [t for t in (params.getlist('tag') + params.getlist('tags')) if t]
+        if filter_tags:
+            query.append('AND i.tags && %(filter_tags)s')
+            qvars['filter_tags'] = filter_tags
+
+        # sort-by (default: last_receive_time DESC)
+        if params.get('sort-by', None):
+            sort = QueryBuilder.sort_by_columns(params, Incidents.VALID_PARAMS, qvars)
+        else:
+            sort = ['i.last_receive_time DESC']
+
+        return Query(where='\n'.join(query), vars=qvars, sort=','.join(sort), group='')
+
+
+class Blackouts(QueryBuilder):
+
+    VALID_PARAMS = {
+        # field (column, sort-by, direction)
+        'id': ('id', None, 0),
+        'priority': ('priority', 'priority', 1),
+        'environment': ('environment', 'environment', 1),
+        'service': ('service', 'service', 1),
+        'resource': ('resource', 'resource', 1),
+        'event': ('event', 'event', 1),
+        'group': ('group', '"group"', 1),
+        'tag': ('tags', None, 0),  # filter
+        'tags': (None, 'tags', 1),  # sort-by
+        'customer': ('customer', 'customer', 1),
+        'startTime': ('start_time', 'start_time', -1),
+        'endTime': ('end_time', 'end_time', -1),
+        'duration': ('duration', 'duration', 1),
+        'status': ('status', 'status', 1),
+        'remaining': ('remaining', 'remaining', -1),
+        'user': ('user', 'user', 1),
+        'createTime': ('create_time', 'create_time', -1),
+        'text': ('text', 'text', 1),
+    }
+
+    @staticmethod
+    def from_params(params: MultiDict, customers=None, query_time=None):
+
+        params = MultiDict(params)
+
+        # ?q=
+        if params.get('q', None):
+            try:
+                parser = QueryParser()
+                parsed_query, parsed_vars = parser.parse(
+                    query=params['q'],
+                    default_field=params.get('q.df')
+                )
+                query = [parsed_query]
+                qvars = dict(parsed_vars)  # type: Dict[str, Any]
+            except ParseException as e:
+                raise ApiError('Failed to parse query string.', 400, [e])
+        else:
+            query = ['1=1']
+            qvars = dict()
+
+        # customer
+        if customers:
+            query.append('AND customer=ANY(%(customers)s)')
+            qvars['customers'] = customers
+
+        # status
+        status = params.poplist('status')
+        if status:
+            squery = list()
+            if BlackoutStatus.Active in status:
+                squery.append("(start_time <= NOW() at time zone 'utc' AND end_time > NOW())")
+            if BlackoutStatus.Pending in status:
+                squery.append("start_time > NOW() at time zone 'utc'")
+            if BlackoutStatus.Expired in status:
+                squery.append("end_time <= NOW() at time zone 'utc'")
+            if squery:
+                query.append('AND (' + ' OR '.join(squery) + ')')
+
+        # filter, sort-by
+        query, qvars = QueryBuilder.filter_query(params, Blackouts.VALID_PARAMS, query, qvars)
+        sort = QueryBuilder.sort_by_columns(params, Blackouts.VALID_PARAMS, qvars)
+
+        return Query(where='\n'.join(query), vars=qvars, sort=','.join(sort), group='')
+
+
+class Heartbeats(QueryBuilder):
+
+    VALID_PARAMS = {
+        # field (column, sort-by, direction)
+        'id': ('id', None, 0),
+        'origin': ('origin', 'origin', 1),
+        'tag': ('tags', None, 0),  # filter
+        'tags': (None, 'tags', 1),  # sort-by
+        'attributes': ('attributes', 'attributes', 1),
+        'type': ('event_type', 'event_type', 1),
+        'createTime': ('create_time', 'create_time', -1),
+        'timeout': ('timeout', 'timeout', 1),
+        'receiveTime': ('receive_time', 'receive_time', -1),
+        'customer': ('customer', 'customer', 1),
+        'latency': ('latency', 'latency', 1),
+        'since': ('since', 'since', -1),
+        'status': ('status', None, 0),
+    }
+
+    @staticmethod
+    def from_params(params: MultiDict, customers=None, query_time=None):
+
+        query = ['1=1']
+        qvars = dict()
+        params = MultiDict(params)
+
+        # customer
+        if customers:
+            query.append('AND customer=ANY(%(customers)s)')
+            qvars['customers'] = customers
+
+        # status filter implemented in database
+        params.poplist('status')
+
+        # filter, sort-by
+        query, qvars = QueryBuilder.filter_query(params, Heartbeats.VALID_PARAMS, query, qvars)
+        sort = QueryBuilder.sort_by_columns(params, Heartbeats.VALID_PARAMS, qvars)
+
+        return Query(where='\n'.join(query), vars=qvars, sort=','.join(sort), group='')
+
+
+class ApiKeys(QueryBuilder):
+
+    VALID_PARAMS = {
+        # field (column, sort-by, direction)
+        'id': ('id', None, 0),
+        'key': ('key', 'key', 1),
+        'status': ('status', 'status', 1),
+        'user': ('user', 'user', 1),
+        'scope': ('scopes', None, 0),  # filter
+        'scopes': (None, 'scopes', 1),  # sort-by
+        'type': ('type', 'type', 1),
+        'text': ('text', 'text', 1),
+        'expireTime': ('expire_time', 'expire_time', -1),
+        'count': ('count', 'count', 1),
+        'lastUsedTime': ('last_used_time', 'last_used_time', -1),
+        'customer': ('customer', 'customer', 1),
+    }
+
+    @staticmethod
+    def from_params(params: MultiDict, customers=None, query_time=None):
+
+        query = ['1=1']
+        qvars = dict()
+        params = MultiDict(params)
+
+        # customer
+        if customers:
+            query.append('AND customer=ANY(%(customers)s)')
+            qvars['customers'] = customers
+
+        # status
+        status = params.poplist('status')
+        if status:
+            squery = list()
+            if ApiKeyStatus.Active in status:
+                squery.append("expire_time >= NOW() at time zone 'utc'")
+            if ApiKeyStatus.Expired in status:
+                squery.append("expire_time < NOW() at time zone 'utc'")
+            if squery:
+                query.append('AND (' + ' OR '.join(squery) + ')')
+
+        # filter, sort-by
+        query, qvars = QueryBuilder.filter_query(params, ApiKeys.VALID_PARAMS, query, qvars)
+        sort = QueryBuilder.sort_by_columns(params, ApiKeys.VALID_PARAMS, qvars)
+
+        return Query(where='\n'.join(query), vars=qvars, sort=','.join(sort), group='')
+
+
+class Users(QueryBuilder):
+
+    VALID_PARAMS = {
+        # field (column, sort-by, direction)
+        'id': ('id', None, 0),
+        'name': ('name', 'name', 1),
+        'login': ('login', 'login', 1),
+        'email': ('email', 'email', 1),
+        'domain': ('domain', 'domain', 1),
+        'status': ('status', 'status', 1),
+        'role': ('roles', None, 0),  # filter
+        'roles': (None, 'roles', 1),  # sort-by
+        'attributes': ('attributes', 'attributes', 1),
+        'createTime': ('create_time', 'create_time', -1),
+        'lastLogin': ('last_login', 'last_login', -1),
+        'text': ('text', 'text', 1),
+        'updateTime': ('update_time', 'update_time', -1),
+        'email_verified': ('email_verified', 'email_verified', 1),
+    }
+
+    @staticmethod
+    def from_params(params: MultiDict, customers=None, query_time=None):
+
+        query = ['1=1']
+        qvars = dict()  # type: Dict[str, Any]
+        params = MultiDict(params)
+
+        # filter, sort-by
+        query, qvars = QueryBuilder.filter_query(params, Users.VALID_PARAMS, query, qvars)
+        sort = QueryBuilder.sort_by_columns(params, Users.VALID_PARAMS, qvars)
+
+        return Query(where='\n'.join(query), vars=qvars, sort=','.join(sort), group='')
+
+
+class Groups(QueryBuilder):
+
+    VALID_PARAMS = {
+        # field (column, sort-by, direction)
+        'id': ('id', None, 0),
+        'name': ('name', 'name', 1),
+        'text': ('text', 'text', 1),
+        'count': ('count', 'count', 1),
+    }
+
+    @staticmethod
+    def from_params(params: MultiDict, customers=None, query_time=None):
+
+        query = ['1=1']
+        qvars = dict()  # type: Dict[str, Any]
+        params = MultiDict(params)
+
+        # filter, sort-by
+        query, qvars = QueryBuilder.filter_query(params, Groups.VALID_PARAMS, query, qvars)
+        sort = QueryBuilder.sort_by_columns(params, Groups.VALID_PARAMS, qvars)
+
+        return Query(where='\n'.join(query), vars=qvars, sort=','.join(sort), group='')
+
+
+class Permissions(QueryBuilder):
+
+    VALID_PARAMS = {
+        # field (column, sort-by, direction)
+        'id': ('id', None, 0),
+        'match': ('match', 'match', 1),  # role
+        'scope': ('scopes', None, 0),  # filter
+        'scopes': (None, 'scopes', 1),  # sort-by
+    }
+
+    @staticmethod
+    def from_params(params: MultiDict, customers=None, query_time=None):
+
+        query = ['1=1']
+        qvars = dict()  # type: Dict[str, Any]
+        params = MultiDict(params)
+
+        # filter, sort-by
+        query, qvars = QueryBuilder.filter_query(params, Permissions.VALID_PARAMS, query, qvars)
+        sort = QueryBuilder.sort_by_columns(params, Permissions.VALID_PARAMS, qvars)
+
+        return Query(where='\n'.join(query), vars=qvars, sort=','.join(sort), group='')
+
+
+class Customers(QueryBuilder):
+
+    VALID_PARAMS = {
+        # field (column, sort-by, direction)
+        'id': ('id', None, 0),
+        'match': ('match', 'match', 1),
+        'customer': ('customer', 'customer', 1),
+    }
+
+    @staticmethod
+    def from_params(params: MultiDict, customers=None, query_time=None):
+
+        query = ['1=1']
+        qvars = dict()  # type: Dict[str, Any]
+        params = MultiDict(params)
+
+        # filter, sort-by
+        query, qvars = QueryBuilder.filter_query(params, Customers.VALID_PARAMS, query, qvars)
+        sort = QueryBuilder.sort_by_columns(params, Customers.VALID_PARAMS, qvars)
+
+        return Query(where='\n'.join(query), vars=qvars, sort=','.join(sort), group='')
