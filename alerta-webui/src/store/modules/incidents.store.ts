@@ -46,7 +46,21 @@ const mutations = {
     state.pagination.totalItems = data.total || 0
   },
   SET_INCIDENT(state, incident) {
-    state.incident = incident || {}
+    if (!incident) {
+      state.incident = {}
+      return
+    }
+    // Preserve linked alerts list if mutation response omits alerts array (no manual push into notes/history)
+    if (
+      !Array.isArray(incident.alerts) &&
+      state.incident &&
+      state.incident.id === incident.id &&
+      Array.isArray(state.incident.alerts)
+    ) {
+      state.incident = Object.assign({}, incident, { alerts: state.incident.alerts })
+    } else {
+      state.incident = incident
+    }
   },
   SET_FILTER(state, filter) {
     state.filter = Object.assign({}, state.filter, filter)

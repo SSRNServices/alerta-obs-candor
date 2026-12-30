@@ -63,9 +63,9 @@
         class="incidents-table"
       >
         <template #items="{ item }">
-          <!-- Row line 1: Status | Severity | Last Received | Duration | Last Updated | Title | Alerts | Assignee | Actions -->
+          <!-- Clean single row: Status | Severity | Last Received | Duration | Last Updated | Title (+ Tags chips) | Alerts | Assignee | Actions -->
           <tr
-            :class="['incident-row', { 'has-subrow': hasSubrow(item) }]"
+            class="incident-row"
             @click="openDetail(item.id)"
           >
             <td class="text-no-wrap">
@@ -84,16 +84,29 @@
               {{ relativeTime(item.updateTime) }}
             </td>
             <td class="incident-title-cell">
-              <span class="font-weight-medium">{{ item.title }}</span>
-              <v-chip
-                v-if="item.attributes && item.attributes.allAlertsClosed"
-                small
-                color="green lighten-4"
-                text-color="green darken-3"
-                class="ml-2 my-0"
+              <div class="d-flex align-center flex-wrap">
+                <span class="font-weight-medium">{{ item.title }}</span>
+                <v-chip
+                  v-if="item.attributes && item.attributes.allAlertsClosed"
+                  small
+                  color="green lighten-4"
+                  text-color="green darken-3"
+                  class="ml-2 my-0"
+                >
+                  All alerts closed
+                </v-chip>
+              </div>
+              <div
+                v-if="item.tags && item.tags.length"
+                class="mt-1"
               >
-                All alerts closed
-              </v-chip>
+                <span class="caption grey--text text--darken-1 mr-1">Tags:</span>
+                <span
+                  v-for="tag in item.tags"
+                  :key="tag"
+                  class="label tag-pill mr-1"
+                >{{ tag }}</span>
+              </div>
             </td>
             <td class="text-no-wrap">
               <v-btn
@@ -180,36 +193,6 @@
                   highlight_off
                 </v-icon>
               </v-btn>
-            </td>
-          </tr>
-
-          <!-- Row line 2: Latest note left (under Status->Last Updated) | Tags right (under Title->Actions) -->
-          <tr
-            v-if="hasSubrow(item)"
-            class="incident-subrow"
-            @click="openDetail(item.id)"
-          >
-            <td
-              colspan="5"
-              class="subrow-note-cell caption grey--text text--darken-2"
-            >
-              <template v-if="latestNote(item)">
-                <strong>{{ latestNote(item).user }}:</strong> {{ latestNote(item).text }}
-                <span class="grey--text">({{ compactAge(latestNote(item).createTime) }})</span>
-              </template>
-            </td>
-            <td
-              colspan="4"
-              class="subrow-tags-cell"
-            >
-              <template v-if="item.tags && item.tags.length">
-                <span class="caption grey--text text--darken-1 mr-1">Tags:</span>
-                <span
-                  v-for="tag in item.tags"
-                  :key="tag"
-                  class="label tag-pill mr-1"
-                >{{ tag }}</span>
-              </template>
             </td>
           </tr>
         </template>
@@ -393,15 +376,30 @@
               />
             </v-flex>
           </v-layout>
-          <v-combobox
-            v-model="newInc.tags"
-            :items="existingTags"
-            :label="$t('IncidentTags')"
-            multiple
-            chips
-            deletable-chips
-            small-chips
-          />
+          <div class="mb-3">
+            <v-text-field
+              v-model="newTagInput"
+              :label="$t('IncidentTags')"
+              hint="Type a tag and press Enter"
+              persistent-hint
+              @keydown.enter.prevent="addNewTag"
+            />
+            <div
+              v-if="newInc.tags.length"
+              class="mt-1"
+            >
+              <v-chip
+                v-for="tag in newInc.tags"
+                :key="tag"
+                small
+                close
+                class="mr-1 mb-1"
+                @input="removeNewTag(tag)"
+              >
+                {{ tag }}
+              </v-chip>
+            </div>
+          </div>
           <v-textarea
             v-model.trim="newInc.note"
             :label="$t('InitialNote')"
@@ -535,6 +533,7 @@ export default {
     ticker: null,
     createDialog: false,
     newInc: { title: '', severity: 'critical', assignee: null, tags: [], note: '' },
+    newTagInput: '',
     severities: ['critical', 'major', 'minor', 'warning', 'indeterminate', 'normal', 'ok', 'cleared'],
     closeDialog: false,
     closeTarget: null,
@@ -597,11 +596,6 @@ export default {
         { text: 'Unassigned', value: '__unassigned__' },
         ...this.assigneeNames.map(n => ({ text: n, value: n }))
       ]
-    },
-    existingTags() {
-      const set = new Set(['sa', 'nsa'])
-      ;(this.$store.getters['incidents/getTags'] || []).forEach(t => set.add(t))
-      return Array.from(set).sort()
     }
   },
   created() {
@@ -696,25 +690,9 @@ export default {
       this.syncHash()
       this.fetchIncidents()
     },
-    hasSubrow(item) {
-      return Boolean(this.latestNote(item) || (item.tags && item.tags.length))
-    },
-    latestNote(item) {
-      const notes = item.notes || []
-      return notes.length ? notes[notes.length - 1] : null
-    },
     relativeTime(iso) {
       if (!iso) return '—'
       return moment.utc(iso).from(moment.utc(this.nowTick))
-    },
-    compactAge(iso) {
-      if (!iso) return ''
-      const sec = Math.max(0, Math.floor((this.nowTick - moment.utc(iso).valueOf()) / 1000))
-      if (sec < 60) return `${sec} sec. ago`
-      if (sec < 3600) return `${Math.floor(sec / 60)} min. ago`
-      if (sec < 86400) return `${Math.floor(sec / 3600)} hr. ago`
-      const d = Math.floor(sec / 86400)
-      return d === 1 ? '1 day ago' : `${d} days ago`
     },
     liveDuration(item) {
       const start = moment.utc(item.createTime).valueOf()
@@ -735,9 +713,28 @@ export default {
         tags: [],
         note: ''
       }
+      this.newTagInput = ''
       this.createDialog = true
     },
+    addNewTag() {
+      const parts = String(this.newTagInput || '')
+        .split(',')
+        .map(t => t.trim())
+        .filter(Boolean)
+      parts.forEach(tag => {
+        if (!this.newInc.tags.includes(tag)) {
+          this.newInc.tags.push(tag)
+        }
+      })
+      this.newTagInput = ''
+    },
+    removeNewTag(tag) {
+      this.newInc.tags = this.newInc.tags.filter(t => t !== tag)
+    },
     submitCreate() {
+      if (this.newTagInput && this.newTagInput.trim()) {
+        this.addNewTag()
+      }
       this.$store
         .dispatch('incidents/createIncident', this.newInc)
         .then(res => {
@@ -797,26 +794,6 @@ export default {
 }
 .incident-row {
   cursor: pointer;
-}
-.incident-row.has-subrow td {
-  border-bottom: none !important;
-}
-.incident-subrow {
-  cursor: pointer;
-  background-color: #fafafa;
-}
-.incident-subrow td {
-  height: auto !important;
-  padding: 2px 12px 8px 12px !important;
-  border-top: none !important;
-  border-bottom: 1px solid #e0e0e0 !important;
-}
-.subrow-note-cell {
-  white-space: normal !important;
-  line-height: 1.3;
-}
-.subrow-tags-cell {
-  white-space: normal !important;
 }
 .incident-title-cell {
   min-width: 240px;

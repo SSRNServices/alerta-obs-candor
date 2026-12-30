@@ -476,6 +476,24 @@ class Incident:
             raise ValueError('Note text cannot be empty')
         now = datetime.utcnow()
         actor = _resolve_actor(user)
+
+        # Guard against rapid duplicate submissions (e.g. double-click / retry within 2 seconds)
+        if self.notes:
+            last_note = self.notes[-1]
+            if (
+                str(last_note.get('text') or '').strip() == clean_text
+                and str(last_note.get('user') or '') == actor
+                and last_note.get('createTime')
+            ):
+                try:
+                    last_dt = DateTime.parse(last_note['createTime'])
+                    if last_dt is not None:
+                        last_naive = last_dt.replace(tzinfo=None)
+                        if abs((now - last_naive).total_seconds()) < 2.0:
+                            return last_note, self
+                except Exception:
+                    pass
+
         note_entry = _make_note_entry(text=clean_text, user=actor, create_time=now)
         hist_entry = _make_history_entry(
             change_type='note',

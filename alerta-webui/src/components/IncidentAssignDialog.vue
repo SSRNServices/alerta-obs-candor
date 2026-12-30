@@ -79,18 +79,30 @@
             </v-flex>
           </v-layout>
 
-          <v-combobox
-            v-model="tags"
-            :items="existingTags"
-            :label="$t('IncidentTags')"
-            hint="Create individual tags specifically for this incident (press Enter)"
-            persistent-hint
-            multiple
-            chips
-            deletable-chips
-            small-chips
-            class="mb-3"
-          />
+          <div class="mb-3">
+            <v-text-field
+              v-model="tagInput"
+              :label="$t('IncidentTags')"
+              hint="Type a tag and press Enter"
+              persistent-hint
+              @keydown.enter.prevent="addTag"
+            />
+            <div
+              v-if="tags.length"
+              class="mt-1"
+            >
+              <v-chip
+                v-for="tag in tags"
+                :key="tag"
+                small
+                close
+                class="mr-1 mb-1"
+                @input="removeTag(tag)"
+              >
+                {{ tag }}
+              </v-chip>
+            </div>
+          </div>
 
           <v-textarea
             v-model.trim="note"
@@ -174,6 +186,7 @@ export default {
     severity: 'critical',
     assignee: null,
     tags: [],
+    tagInput: '',
     note: '',
     selectedIncidentId: null,
     activeIncidents: [],
@@ -191,11 +204,6 @@ export default {
         else if (u.login) names.add(u.login)
       })
       return Array.from(names).sort()
-    },
-    existingTags() {
-      const set = new Set(['sa', 'nsa'])
-      ;(this.$store.getters['incidents/getTags'] || []).forEach(t => set.add(t))
-      return Array.from(set).sort()
     },
     activeIncidentOptions() {
       return this.activeIncidents.map(i => ({
@@ -217,6 +225,7 @@ export default {
       this.errorMessage = ''
       this.activeTab = 0
       this.tags = []
+      this.tagInput = ''
       this.note = ''
       this.selectedIncidentId = null
       const primary = this.alerts[0]
@@ -242,11 +251,29 @@ export default {
           this.loadingIncidents = false
         })
     },
+    addTag() {
+      const parts = String(this.tagInput || '')
+        .split(',')
+        .map(t => t.trim())
+        .filter(Boolean)
+      parts.forEach(tag => {
+        if (!this.tags.includes(tag)) {
+          this.tags.push(tag)
+        }
+      })
+      this.tagInput = ''
+    },
+    removeTag(tag) {
+      this.tags = this.tags.filter(t => t !== tag)
+    },
     close() {
       this.$emit('input', false)
     },
     submit() {
       this.errorMessage = ''
+      if (this.activeTab === 0 && this.tagInput && this.tagInput.trim()) {
+        this.addTag()
+      }
       const alertIds = this.alerts.map(a => a.id)
       if (!alertIds.length) {
         this.errorMessage = 'Please select at least one alert.'

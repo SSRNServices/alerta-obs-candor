@@ -96,6 +96,15 @@ def update_incident(incident_id):
         raise ApiError('not found', 404)
 
     data = request.get_json(silent=True) or {}
+    if 'tags' in data:
+        incoming_tags = data.pop('tags')
+        if incoming_tags is not None:
+            if not isinstance(incoming_tags, list):
+                raise ApiError('Incident tags cannot be modified after creation', 400)
+            normalized_incoming = sorted({str(t).strip() for t in incoming_tags if str(t).strip()})
+            normalized_existing = sorted({str(t).strip() for t in (incident.tags or []) if str(t).strip()})
+            if normalized_incoming != normalized_existing:
+                raise ApiError('Incident tags cannot be modified after creation', 400)
     try:
         updated = incident.update(data, user=_actor())
     except ValueError as e:

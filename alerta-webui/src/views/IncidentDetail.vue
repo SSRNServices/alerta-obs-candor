@@ -195,17 +195,21 @@
         </v-btn>
       </v-toolbar>
 
-      <!-- Dismissible Latest Note Banner -->
+      <!-- Exact Excitel two-line Latest Note Banner -->
       <v-alert
         v-if="latestNote && !noteBannerDismissed"
         :value="true"
         type="info"
         dismissible
-        class="ma-0"
-        @input="noteBannerDismissed = true"
+        class="ma-0 latest-note-banner"
+        @input="dismissLatestNote"
       >
-        <strong>{{ latestNote.user }}:</strong> {{ latestNote.text }}
-        <span class="ml-2 caption">({{ formatTimestamp(latestNote.createTime) }})</span>
+        <div class="caption">
+          <strong>{{ latestNote.user }}</strong> added note on {{ formatTimestamp(latestNote.createTime) }} ({{ relativeTime(latestNote.createTime) }})
+        </div>
+        <div class="body-2 mt-1">
+          {{ latestNote.text }}
+        </div>
       </v-alert>
 
       <v-tabs
@@ -277,21 +281,29 @@
                 <div><strong>ID:</strong> <span class="font-mono">{{ cleanUuid }}</span></div>
               </div>
 
-              <!-- Outlined Tags field box (inline editable) -->
-              <div class="outlined-tags-box">
-                <v-combobox
-                  v-model="inlineTags"
-                  :items="existingTags"
-                  label="Tags"
-                  outline
-                  multiple
-                  chips
-                  deletable-chips
-                  small-chips
-                  hide-details
-                  @change="saveInlineTags"
-                />
-              </div>
+              <!-- Static read-only Tags display (immutable after creation) -->
+              <fieldset class="outlined-tags-box readonly-tags-fieldset">
+                <legend class="caption grey--text text--darken-1 px-1">
+                  Tags
+                </legend>
+                <div
+                  v-if="incident.tags && incident.tags.length"
+                  class="d-flex flex-wrap align-center"
+                >
+                  <v-chip
+                    v-for="tag in incident.tags"
+                    :key="tag"
+                    small
+                    class="mr-1 my-1 readonly-tag-chip"
+                  >
+                    {{ tag }}
+                  </v-chip>
+                </div>
+                <span
+                  v-else
+                  class="body-2 grey--text"
+                >None</span>
+              </fieldset>
             </div>
 
             <div v-else>
@@ -305,7 +317,7 @@
               >
                 <v-flex
                   xs12
-                  sm4
+                  sm6
                   pr-sm-2
                 >
                   <v-select
@@ -316,8 +328,8 @@
                 </v-flex>
                 <v-flex
                   xs12
-                  sm4
-                  px-sm-1
+                  sm6
+                  pl-sm-2
                 >
                   <v-combobox
                     v-model="editForm.assignee"
@@ -326,27 +338,7 @@
                     clearable
                   />
                 </v-flex>
-                <v-flex
-                  xs12
-                  sm4
-                  pl-sm-2
-                >
-                  <v-text-field
-                    v-model.trim="editForm.externalId"
-                    label="External ID"
-                  />
-                </v-flex>
               </v-layout>
-              <v-combobox
-                v-model="editForm.tags"
-                :items="existingTags"
-                label="Tags"
-                outline
-                multiple
-                chips
-                deletable-chips
-                small-chips
-              />
               <v-btn
                 color="primary"
                 small
@@ -383,14 +375,14 @@
 
           <v-divider />
 
-          <!-- Linked Alerts Table directly beneath header (no extra card wrapper) -->
+          <!-- Linked Alerts Table directly beneath header with pagination bar at the bottom -->
           <v-data-table
             v-model="selectedAlerts"
             :headers="alertHeaders"
             :items="filteredAlerts"
+            :rows-per-page-items="[10, 25, 50, 100]"
             item-key="id"
             select-all
-            hide-actions
           >
             <template #items="props">
               <tr>
@@ -476,40 +468,44 @@
       </div>
     </div>
 
-    <!-- Add Note Dialog -->
+    <!-- Add Note Dialog (guarded against double submit) -->
     <v-dialog
       v-model="noteDialog"
       max-width="500px"
     >
-      <v-card>
-        <v-card-title class="title">
-          Add Note
-        </v-card-title>
-        <v-card-text>
-          <v-textarea
-            v-model.trim="noteText"
-            label="Note"
-            rows="3"
-            autofocus
-          />
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn
-            flat
-            @click="noteDialog = false"
-          >
-            {{ $t('Cancel') }}
-          </v-btn>
-          <v-btn
-            color="primary"
-            :disabled="!noteText"
-            @click="submitNote"
-          >
-            Save Note
-          </v-btn>
-        </v-card-actions>
-      </v-card>
+      <v-form @submit.prevent="submitNote">
+        <v-card>
+          <v-card-title class="title">
+            Add Note
+          </v-card-title>
+          <v-card-text>
+            <v-textarea
+              v-model="noteText"
+              label="Note"
+              rows="3"
+              autofocus
+            />
+          </v-card-text>
+          <v-card-actions>
+            <v-spacer />
+            <v-btn
+              flat
+              :disabled="submittingNote"
+              @click="noteDialog = false"
+            >
+              {{ $t('Cancel') }}
+            </v-btn>
+            <v-btn
+              type="submit"
+              color="primary"
+              :loading="submittingNote"
+              :disabled="submittingNote || !noteText.trim()"
+            >
+              Save Note
+            </v-btn>
+          </v-card-actions>
+        </v-card>
+      </v-form>
     </v-dialog>
 
     <!-- Link Alerts Dialog -->
@@ -606,12 +602,12 @@ export default {
   data: () => ({
     activeTab: 0,
     editing: false,
-    editForm: { title: '', severity: 'indeterminate', assignee: null, externalId: '', tags: [] },
-    inlineTags: [],
+    editForm: { title: '', severity: 'indeterminate', assignee: null },
     severities: ['critical', 'major', 'minor', 'warning', 'indeterminate', 'normal', 'ok', 'cleared'],
     selectedAlerts: [],
     noteDialog: false,
     noteText: '',
+    submittingNote: false,
     noteBannerDismissed: false,
     timeRange: null,
     linkDialog: false,
@@ -673,22 +669,11 @@ export default {
         else if (u.login) set.add(u.login)
       })
       return Array.from(set).sort()
-    },
-    existingTags() {
-      const set = new Set(['sa', 'nsa'])
-      ;(this.$store.getters['incidents/getTags'] || []).forEach(t => set.add(t))
-      return Array.from(set).sort()
     }
   },
   watch: {
     id() {
       this.loadIncident()
-    },
-    incident: {
-      immediate: true,
-      handler(val) {
-        this.inlineTags = Array.isArray(val && val.tags) ? val.tags.slice() : []
-      }
     }
   },
   mounted() {
@@ -698,6 +683,18 @@ export default {
     formatTimestamp(iso) {
       if (!iso) return '—'
       return moment.utc(iso).local().format('ddd D MMM, YYYY HH:mm:ss')
+    },
+    relativeTime(iso) {
+      if (!iso) return ''
+      return moment.utc(iso).fromNow()
+    },
+    dismissLatestNote(val) {
+      if (val) return
+      const note = this.latestNote
+      this.noteBannerDismissed = true
+      if (note && note.id && this.incident && this.incident.id) {
+        this.$store.dispatch('incidents/deleteNote', [this.incident.id, note.id]).catch(() => {})
+      }
     },
     loadIncident() {
       this.$store.dispatch('incidents/getIncident', this.id).then(() => {
@@ -710,27 +707,15 @@ export default {
         this.editForm = {
           title: this.incident.title || '',
           severity: this.incident.severity || 'indeterminate',
-          assignee: this.incident.assignee || null,
-          externalId: this.externalId,
-          tags: (this.incident.tags || []).slice()
+          assignee: this.incident.assignee || null
         }
       }
-    },
-    saveInlineTags(tags) {
-      const cleaned = (tags || []).map(t => String(t).trim()).filter(Boolean)
-      this.$store.dispatch('incidents/updateIncident', [this.incident.id, { tags: cleaned }]).then(() => {
-        this.loadIncident()
-      })
     },
     saveEdit() {
       const payload = {
         title: this.editForm.title,
         severity: this.editForm.severity,
-        assignee: this.editForm.assignee || null,
-        tags: this.editForm.tags,
-        attributes: Object.assign({}, this.incident.attributes || {}, {
-          externalId: this.editForm.externalId || null
-        })
+        assignee: this.editForm.assignee || null
       }
       this.$store.dispatch('incidents/updateIncident', [this.incident.id, payload]).then(() => {
         this.editing = false
@@ -743,11 +728,19 @@ export default {
         .then(() => this.loadIncident())
     },
     submitNote() {
-      this.$store.dispatch('incidents/addNote', [this.incident.id, this.noteText]).then(() => {
-        this.noteText = ''
-        this.noteDialog = false
-        this.loadIncident()
-      })
+      const text = (this.noteText || '').trim()
+      if (this.submittingNote || !text) return
+      this.submittingNote = true
+      this.$store
+        .dispatch('incidents/addNote', [this.incident.id, text])
+        .then(() => {
+          this.noteText = ''
+          this.noteDialog = false
+          this.noteBannerDismissed = false
+        })
+        .finally(() => {
+          this.submittingNote = false
+        })
     },
     removeSelectedAlerts() {
       const ids = this.selectedAlerts.map(a => a.id)
@@ -803,6 +796,16 @@ export default {
 }
 .outlined-tags-box {
   max-width: 720px;
+}
+.readonly-tags-fieldset {
+  border: 1px solid rgba(0, 0, 0, 0.24);
+  border-radius: 4px;
+  padding: 6px 12px 8px 12px;
+  min-height: 44px;
+  cursor: default;
+}
+.readonly-tag-chip {
+  cursor: default;
 }
 .font-mono {
   font-family: monospace;
