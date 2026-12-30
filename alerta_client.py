@@ -10,7 +10,7 @@ import requests
 logger = logging.getLogger(__name__)
 
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
-PRESERVED_INCIDENT_ATTRIBUTES = ("incident", "incidentTitle", "incidentOwner")
+PRESERVED_INCIDENT_ATTRIBUTES = ("incident", "incidentTitle", "incidentOwner", "incidentExternalId")
 _ACTIVE_ALERT_STATUSES = ("open", "ack", "shelved", "assign")
 
 

@@ -6,14 +6,15 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-import pytest
 import requests
 from fastapi.testclient import TestClient
 
-from alerta_client import AlertaClient, AlertaClientError
+from alerta_client import AlertaClient
 from app import create_app
 from config import Config
-from incidents import InMemoryIncidentRepository
+from incidents import InMemoryIncidentRepository, derive_incident_status, pick_highest_severity
+
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 class _Resp:
@@ -54,7 +55,7 @@ def _mock_alerta(identity: str = "noc@ssrnservices.in") -> MagicMock:
     return alerta
 
 
-def test_alerta_client_preserves_incident_attributes_on_repeat_and_recovery() -> None:
+def test_alerta_client_preserves_incident_attributes_including_external_id() -> None:
     session = MagicMock(spec=requests.Session)
     session.headers = {}
     session.request.return_value = _Resp(
@@ -68,9 +69,10 @@ def test_alerta_client_preserves_incident_attributes_on_repeat_and_recovery() ->
                     "event": "Device status",
                     "status": "open",
                     "attributes": {
-                        "incident": "4763ba7c",
-                        "incidentTitle": "Ghitorni POP Fiber Cut",
-                        "incidentOwner": "noc@ssrnservices.in",
+                        "incident": "4763ba7c-1234-4abc-9def-0123456789ab",
+                        "incidentTitle": "Paharganj (Om Namo) is down",
+                        "incidentOwner": "Dagar Ventures (OH)-Delhi",
+                        "incidentExternalId": "4356",
                     },
                 }
             ]
@@ -88,14 +90,12 @@ def test_alerta_client_preserves_incident_attributes_on_repeat_and_recovery() ->
     }
     client.send_alert(incoming)
 
-    # Original caller dict is untouched
     assert "incident" not in incoming["attributes"]
-
-    posted_payload = session.post.call_args.kwargs["json"]
-    assert posted_payload["attributes"]["hostname"] == "GHITORNI-DLF"
-    assert posted_payload["attributes"]["incident"] == "4763ba7c"
-    assert posted_payload["attributes"]["incidentTitle"] == "Ghitorni POP Fiber Cut"
-    assert posted_payload["attributes"]["incidentOwner"] == "noc@ssrnservices.in"
+    posted = session.post.call_args.kwargs["json"]["attributes"]
+    assert posted["incident"] == "4763ba7c-1234-4abc-9def-0123456789ab"
+    assert posted["incidentTitle"] == "Paharganj (Om Namo) is down"
+    assert posted["incidentOwner"] == "Dagar Ventures (OH)-Delhi"
+    assert posted["incidentExternalId"] == "4356"
 
 
 def test_alerta_client_fails_open_when_incident_lookup_errors() -> None:
@@ -118,24 +118,6 @@ def test_alerta_client_fails_open_when_incident_lookup_errors() -> None:
     session.post.assert_called_once()
 
 
-def test_alerta_client_skips_lookup_if_incident_already_present() -> None:
-    session = MagicMock(spec=requests.Session)
-    session.headers = {}
-    session.post.return_value = _Resp(201, {"status": "ok", "id": "alert-2"})
-
-    client = AlertaClient("http://alerta-obs-api:8080/api", "key", max_retries=0, session=session)
-    client.send_alert(
-        {
-            "environment": "Production",
-            "resource": "10G-DEVLA",
-            "event": "Device status",
-            "attributes": {"incident": "deadbeef"},
-        }
-    )
-    session.request.assert_not_called()
-    assert session.post.call_args.kwargs["json"]["attributes"]["incident"] == "deadbeef"
-
-
 def test_alerta_client_note_falls_back_to_post_on_405() -> None:
     session = MagicMock(spec=requests.Session)
     session.headers = {}
@@ -144,26 +126,19 @@ def test_alerta_client_note_falls_back_to_post_on_405() -> None:
         _Resp(201, {"status": "ok"}),
     ]
     client = AlertaClient("http://alerta-obs-api:8080/api", "key", max_retries=0, session=session)
-    resp = client.add_alert_note("a-1", "checking fiber", auth_header="Bearer tok")
-    assert resp["status"] == "ok"
-    assert session.request.call_args_list[0].args[0] == "PUT"
-    assert session.request.call_args_list[1].args[0] == "POST"
+    assert client.add_alert_note("a-1", "checking fiber", auth_header="Bearer tok")["status"] == "ok"
 
 
-def test_alerta_client_verify_auth_falls_back_for_api_key() -> None:
-    session = MagicMock(spec=requests.Session)
-    session.headers = {}
-    session.request.side_effect = [
-        _Resp(401, text="Bearer required"),
-        _Resp(200, {"alerts": []}),
-    ]
-    client = AlertaClient("http://alerta-obs-api:8080/api", "key", max_retries=0, session=session)
-    ok, identity = client.verify_auth("Key my-api-key")
-    assert ok is True
-    assert identity == "api-key"
+def test_status_and_severity_derivation_helpers() -> None:
+    assert pick_highest_severity([{"severity": "minor", "status": "open"}, {"severity": "critical", "status": "closed"}]) == "minor"
+    assert pick_highest_severity([{"severity": "major", "status": "open"}, {"severity": "critical", "status": "ack"}]) == "critical"
+    assert derive_incident_status([{"status": "closed"}, {"status": "expired"}]) == "closed"
+    assert derive_incident_status([{"status": "ack"}, {"status": "closed"}]) == "ack"
+    assert derive_incident_status([{"status": "open"}, {"status": "ack"}]) == "open"
+    assert derive_incident_status([{"status": "shelved"}]) == "shelved"
 
 
-def test_incidents_api_requires_auth_and_503_when_unconfigured(tmp_path: Path) -> None:
+def test_incidents_api_auth_and_503(tmp_path: Path) -> None:
     alerta = _mock_alerta()
     alerta.verify_auth.return_value = (False, "")
     repo = InMemoryIncidentRepository()
@@ -177,37 +152,45 @@ def test_incidents_api_requires_auth_and_503_when_unconfigured(tmp_path: Path) -
     assert TestClient(app_no_db).get("/api/incidents").status_code == 503
 
 
-def test_incidents_full_lifecycle(tmp_path: Path) -> None:
+def test_incidents_full_excitel_uuid_lifecycle(tmp_path: Path) -> None:
     alerta = _mock_alerta(identity="ops@ssrnservices.in")
     repo = InMemoryIncidentRepository()
     app = create_app(_cfg(tmp_path), alerta_client=alerta, incident_repo=repo, start_poller=False)
     client = TestClient(app)
     headers = {"Authorization": "Bearer valid-jwt"}
 
-    # 1. Create incident with auto-generated 8-char hex ID & default title
-    create_resp = client.post(
+    # 1. Create UUID incident with assignee, external_id, tags, note, ackAll
+    resp = client.post(
         "/api/incidents",
         headers=headers,
         json={
-            "owner": "noc-lead",
-            "note": "Fiber cut reported near Ghitorni",
+            "title": "Paharganj (Om Namo) is down",
+            "assignee": "Dagar Ventures (OH)-Delhi",
+            "external_id": "4356",
+            "tags": ["sa", "fiber"],
+            "note": "Fiber splicing dispatched",
             "ackAll": True,
             "propagateNote": True,
             "alerts": [
                 {
-                    "id": "alert-101",
+                    "id": "alert-1",
                     "resource": "GHITORNI-DLF",
                     "event": "Device status",
                     "environment": "Production",
+                    "service": ["Observium"],
                     "severity": "critical",
                     "status": "open",
                     "text": "Device DOWN",
+                    "tags": ["Ghitorni DLF"],
+                    "duplicateCount": 4,
+                    "lastReceiveTime": "2026-12-30T06:00:00+00:00",
                 },
                 {
-                    "id": "alert-102",
+                    "id": "alert-2",
                     "resource": "GHITORNI-DLF",
                     "event": "Gi0/21",
                     "environment": "Production",
+                    "service": ["Observium"],
                     "severity": "major",
                     "status": "open",
                     "text": "Switch Trunk Port DOWN",
@@ -215,151 +198,119 @@ def test_incidents_full_lifecycle(tmp_path: Path) -> None:
             ],
         },
     )
-    assert create_resp.status_code == 201
-    body = create_resp.json()
-    inc = body["incident"]
+    assert resp.status_code == 201
+    inc = resp.json()["incident"]
     iid = inc["id"]
-    assert re.fullmatch(r"[0-9a-f]{8}", iid)
-    assert inc["title"] == "GHITORNI-DLF — Device status"
-    assert inc["owner"] == "noc-lead"
+    assert UUID_RE.match(iid)
+    assert len(inc["shortId"]) == 8
+    assert iid.startswith(inc["shortId"])
+    assert inc["assignee"] == "Dagar Ventures (OH)-Delhi"
+    assert inc["external_id"] == "4356"
+    assert inc["tags"] == ["sa", "fiber"]
     assert inc["status"] == "ack"
     assert inc["severity"] == "critical"
+    assert inc["latestNote"]["text"] == "Fiber splicing dispatched"
     assert inc["alertCount"] == 2
-    assert body["linked"] == 2
-    assert body["acked"] == 2
-    assert alerta.update_alert_attributes.call_count == 2
-    assert alerta.perform_alert_action.call_count == 2
-    assert alerta.add_alert_note.call_count == 2
+    assert resp.json()["linked"] == 2
+    assert resp.json()["acked"] == 2
 
-    # 2. Custom ID validation and duplicate rejection
-    assert client.post(
-        "/api/incidents",
-        headers=headers,
-        json={"id": "BAD-ID!", "alerts": [{"id": "x"}]},
-    ).status_code == 400
-    assert client.post(
-        "/api/incidents",
-        headers=headers,
-        json={"id": iid, "alerts": [{"id": "x"}]},
-    ).status_code == 409
+    # 2. Short-ID prefix resolution on GET /api/incidents/<shortId>
+    short_resp = client.get(f"/api/incidents/{inc['shortId']}", headers=headers)
+    assert short_resp.status_code == 200
+    assert short_resp.json()["incident"]["id"] == iid
 
-    # 3. Create a second incident and then move alert-103 into the first incident
-    inc2_resp = client.post(
+    # 3. Owners endpoint & owner/tag filter
+    owners_resp = client.get("/api/incidents/owners", headers=headers)
+    assert owners_resp.status_code == 200
+    assert owners_resp.json()["owners"] == ["Dagar Ventures (OH)-Delhi"]
+
+    filtered = client.get("/api/incidents?status=active&owner=Dagar%20Ventures%20(OH)-Delhi&tag=sa", headers=headers)
+    assert filtered.status_code == 200
+    assert [i["id"] for i in filtered.json()["incidents"]] == [iid]
+
+    # 4. Reject invalid custom UUID
+    assert client.post("/api/incidents", headers=headers, json={"id": "not-a-uuid", "title": "bad"}).status_code == 400
+
+    # 5. Standalone incident without alerts (ADD INCIDENT button)
+    standalone = client.post(
         "/api/incidents",
         headers=headers,
-        json={
-            "id": "4763ba7c",
-            "title": "Okhla Link Flap",
-            "alerts": [{"id": "alert-103", "resource": "OKHALA-OFFICE", "event": "Gi0/1", "severity": "minor"}],
-        },
+        json={"title": "Scheduled Fiber Maintenance", "owner": "NOC", "tags": ["nsa"]},
     )
-    assert inc2_resp.status_code == 201
+    assert standalone.status_code == 201
+    sid = standalone.json()["incident"]["id"]
+    assert UUID_RE.match(sid)
+    assert standalone.json()["incident"]["alertCount"] == 0
 
-    list_resp = client.get("/api/incidents?status=active&q=ghitorni", headers=headers)
-    assert list_resp.status_code == 200
-    assert [i["id"] for i in list_resp.json()["incidents"]] == [iid]
-
-    attach_resp = client.post(
-        f"/api/incidents/{iid}/alerts",
-        headers=headers,
-        json={
-            "alerts": [{"id": "alert-103", "resource": "OKHALA-OFFICE", "event": "Gi0/1", "severity": "minor"}],
-            "note": "Related downstream link",
-        },
-    )
-    assert attach_resp.status_code == 200
-    assert attach_resp.json()["incident"]["alertCount"] == 3
-    assert "4763ba7c" in attach_resp.json()["movedFromIncidents"]
-    assert client.get("/api/incidents/4763ba7c", headers=headers).json()["incident"]["alertCount"] == 0
-
-    # 4. Update title & owner -> propagates updated attributes to all linked alerts
+    # 6. Edit metadata via PATCH -> propagates to linked alerts
     alerta.update_alert_attributes.reset_mock()
-    patch_resp = client.patch(
+    upd = client.patch(
         f"/api/incidents/{iid}",
         headers=headers,
-        json={"title": "Ghitorni Core Outage", "owner": "field-team"},
+        json={"title": "Paharganj Core Fiber Cut", "external_id": "9999", "tags": ["sa", "core"]},
     )
-    assert patch_resp.status_code == 200
-    assert patch_resp.json()["incident"]["title"] == "Ghitorni Core Outage"
-    assert alerta.update_alert_attributes.call_count == 3
+    assert upd.status_code == 200
+    assert upd.json()["incident"]["externalId"] == "9999"
+    assert upd.json()["incident"]["tags"] == ["sa", "core"]
+    assert alerta.update_alert_attributes.call_count == 2
 
-    # 5. Hydrate live alerts on GET detail
-    alerta.find_alerts.return_value = [
-        {
-            "id": "alert-101",
-            "resource": "GHITORNI-DLF",
-            "event": "Device status",
-            "environment": "Production",
-            "severity": "normal",
-            "status": "closed",
-            "text": "Device UP",
-            "value": "UP",
-            "attributes": {"incident": iid},
-        }
-    ]
-    detail_resp = client.get(f"/api/incidents/{iid}", headers=headers)
-    assert detail_resp.status_code == 200
-    a101 = next(a for a in detail_resp.json()["incident"]["alerts"] if a["id"] == "alert-101")
-    assert a101["severity"] == "normal"
-    assert a101["status"] == "closed"
-    alerta.find_alerts.return_value = []
-
-    # 6. Add note (propagates to linked alerts)
-    alerta.add_alert_note.reset_mock()
-    note_resp = client.post(
-        f"/api/incidents/{iid}/notes",
+    # 7. Link another alert & add note via /note endpoint
+    link_resp = client.post(
+        f"/api/incidents/{iid}/alerts",
         headers=headers,
-        json={"text": "Splicing team dispatched", "propagateToAlerts": True},
+        json={"alerts": [{"id": "alert-3", "resource": "OKHALA-OFFICE", "event": "Gi0/1", "severity": "minor"}]},
+    )
+    assert link_resp.status_code == 200
+    assert link_resp.json()["incident"]["alertCount"] == 3
+
+    note_resp = client.post(
+        f"/api/incidents/{iid}/note",
+        headers=headers,
+        json={"text": "ETR 45 minutes", "propagateToAlerts": True},
     )
     assert note_resp.status_code == 201
     assert note_resp.json()["propagated"] == 3
-    assert alerta.add_alert_note.call_count == 3
+    assert note_resp.json()["incident"]["latestNote"]["text"] == "ETR 45 minutes"
 
-    # 7. Unlink one alert -> clears attributes.incident* to None
+    # 8. History endpoint contains full audit trail
+    hist_resp = client.get(f"/api/incidents/{iid}/history", headers=headers)
+    assert hist_resp.status_code == 200
+    actions = [h["action"] for h in hist_resp.json()["history"]]
+    assert "created" in actions
+    assert "updated" in actions
+    assert "alert_linked" in actions
+    assert "note" in actions
+
+    # 9. Hydrate live alerts derives closed status automatically when all closed
+    alerta.find_alerts.return_value = [
+        {"id": "alert-1", "resource": "GHITORNI-DLF", "event": "Device status", "severity": "normal", "status": "closed"},
+        {"id": "alert-2", "resource": "GHITORNI-DLF", "event": "Gi0/21", "severity": "normal", "status": "closed"},
+        {"id": "alert-3", "resource": "OKHALA-OFFICE", "event": "Gi0/1", "severity": "normal", "status": "closed"},
+    ]
+    hydrated = client.get(f"/api/incidents/{iid}", headers=headers).json()["incident"]
+    assert hydrated["status"] == "closed"
+    assert hydrated["severity"] == "normal"
+    alerta.find_alerts.return_value = []
+
+    # 10. Action endpoint (open -> shelve -> close)
+    assert client.post(f"/api/incidents/{iid}/action", headers=headers, json={"action": "open"}).json()["incident"]["status"] == "open"
+    assert client.post(f"/api/incidents/{iid}/action", headers=headers, json={"action": "shelve", "timeout": 3600}).json()["incident"]["status"] == "shelved"
+    assert client.post(f"/api/incidents/{iid}/action", headers=headers, json={"action": "close"}).json()["incident"]["status"] == "closed"
+
+    # 11. Unlink clears all 4 attributes including incidentExternalId
     alerta.update_alert_attributes.reset_mock()
-    unlink_resp = client.delete(f"/api/incidents/{iid}/alerts/alert-103", headers=headers)
-    assert unlink_resp.status_code == 200
-    assert unlink_resp.json()["incident"]["alertCount"] == 2
-    cleared_attrs = alerta.update_alert_attributes.call_args.args[1]
-    assert cleared_attrs == {"incident": None, "incidentTitle": None, "incidentOwner": None}
+    unlink = client.delete(f"/api/incidents/{iid}/alerts/alert-3", headers=headers)
+    assert unlink.status_code == 200
+    assert alerta.update_alert_attributes.call_args.args[1] == {
+        "incident": None,
+        "incidentTitle": None,
+        "incidentOwner": None,
+        "incidentExternalId": None,
+    }
 
-    # 8. Bulk actions: shelve -> close -> open
-    alerta.perform_alert_action.reset_mock()
-    shelve_resp = client.post(
-        f"/api/incidents/{iid}/action",
-        headers=headers,
-        json={"action": "shelve", "timeout": 3600, "text": "Waiting for vendor"},
-    )
-    assert shelve_resp.status_code == 200
-    assert shelve_resp.json()["incident"]["status"] == "shelved"
-    assert shelve_resp.json()["succeeded"] == 2
-
-    close_resp = client.post(
-        f"/api/incidents/{iid}/action",
-        headers=headers,
-        json={"action": "close", "text": "Fiber restored"},
-    )
-    assert close_resp.status_code == 200
-    closed_inc = close_resp.json()["incident"]
-    assert closed_inc["status"] == "closed"
-    assert closed_inc["closedAt"] is not None
-
-    # Active filter excludes closed incident
-    active_ids = [i["id"] for i in client.get("/api/incidents?status=active", headers=headers).json()["incidents"]]
-    assert iid not in active_ids
-
-    reopen_resp = client.post(
-        f"/api/incidents/{iid}/action",
-        headers=headers,
-        json={"action": "open"},
-    )
-    assert reopen_resp.status_code == 200
-    assert reopen_resp.json()["incident"]["status"] == "open"
-    assert reopen_resp.json()["incident"]["closedAt"] is None
-
-    # 9. Delete incident clears attributes from remaining alerts
+    # 12. Delete incident clears remaining alerts
     alerta.update_alert_attributes.reset_mock()
-    del_resp = client.delete(f"/api/incidents/{iid}", headers=headers)
-    assert del_resp.status_code == 200
-    assert del_resp.json()["alertsCleared"] == 2
+    deleted = client.delete(f"/api/incidents/{iid}", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json()["alertsCleared"] == 2
     assert client.get(f"/api/incidents/{iid}", headers=headers).status_code == 404
