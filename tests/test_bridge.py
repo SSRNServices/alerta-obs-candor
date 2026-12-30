@@ -1434,4 +1434,49 @@ def test_linked_sensor_suppressed_on_shutdown_port_and_resumes(tmp_path: Path) -
     assert all(c[0][0]["severity"] == "normal" for c in alerta.send_alert.call_args_list[-2:])
 
 
+def test_alertad_conf_rejects_heartbeat_ok_allows_fail_and_devices(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    class FakeRejectException(Exception):
+        pass
+
+    class FakeRejectPolicy:
+        def pre_receive(self, alert: Any, **kwargs: Any) -> Any:
+            return alert
+
+    alerta_mod = types.ModuleType("alerta")
+    exc_mod = types.ModuleType("alerta.exceptions")
+    exc_mod.RejectException = FakeRejectException  # type: ignore[attr-defined]
+    plugins_mod = types.ModuleType("alerta.plugins")
+    reject_mod = types.ModuleType("alerta.plugins.reject")
+    reject_mod.RejectPolicy = FakeRejectPolicy  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "alerta", alerta_mod)
+    monkeypatch.setitem(sys.modules, "alerta.exceptions", exc_mod)
+    monkeypatch.setitem(sys.modules, "alerta.plugins", plugins_mod)
+    monkeypatch.setitem(sys.modules, "alerta.plugins.reject", reject_mod)
+
+    conf_path = Path(__file__).resolve().parent.parent / "config" / "alertad.conf"
+    ns: dict[str, Any] = {}
+    exec(conf_path.read_text(encoding="utf-8"), ns)
+    assert ns["CUSTOMER_VIEWS"] is False
+    assert ns["SORT_LIST_BY"] == ["lastReceiveTime"]
+    assert ns["ORIGIN_BLACKLIST"] == []
+
+    policy = FakeRejectPolicy()
+    hb_ok = types.SimpleNamespace(event="HeartbeatOK", resource="obs-alerta-bridge", service=["Alerta"])
+    hb_other = types.SimpleNamespace(event="HeartbeatInfo", resource="obs-alerta-bridge", service=["Alerta"])
+    hb_fail = types.SimpleNamespace(event="HeartbeatFail", resource="obs-alerta-bridge", service=["Alerta"])
+    dev_alert = types.SimpleNamespace(event="Device status", resource="GHITORNI-DLF", service=["Observium"])
+
+    with pytest.raises(FakeRejectException, match="HeartbeatOK"):
+        policy.pre_receive(hb_ok)
+    with pytest.raises(FakeRejectException, match="obs-alerta-bridge"):
+        policy.pre_receive(hb_other)
+
+    assert policy.pre_receive(hb_fail) is hb_fail
+    assert policy.pre_receive(dev_alert) is dev_alert
+
+
 

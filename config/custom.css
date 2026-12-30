@@ -221,3 +221,8 @@ div.action-buttons .v-btn--icon,
   background-color: #1E40AF !important;
   text-decoration: underline !important;
 }
+
+/* Hide any residual internal HeartbeatOK rows in /alerts without affecting /heartbeats */
+.alert-table tbody tr.obs-hidden-heartbeat-ok {
+  display: none !important;
+}
