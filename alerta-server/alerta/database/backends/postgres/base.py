@@ -85,9 +85,14 @@ class Backend(Database):
                     conn.cursor().execute(f.read())
                     conn.commit()
                 except Exception as e:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    app.logger.error('Failed applying sql/schema.sql: %s', e)
                     if raise_on_error:
                         raise
-                    app.logger.warning(e)
+                    app.logger.warning('Continuing startup after schema warning: %s', e)
 
         register_adapter(dict, Json)
         register_adapter(datetime, self._adapt_datetime)

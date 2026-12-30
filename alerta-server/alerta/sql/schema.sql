@@ -97,6 +97,8 @@ DO $$
 DECLARE
     col text;
 BEGIN
+    -- NOTE: PostgreSQL forbids subqueries inside ALTER COLUMN ... TYPE USING (...).
+    -- Use a temporary column swap to safely convert legacy jsonb tags -> text[].
     IF EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_schema = current_schema()
@@ -104,15 +106,23 @@ BEGIN
           AND column_name = 'tags'
           AND data_type = 'jsonb'
     ) THEN
-        ALTER TABLE incidents
-            ALTER COLUMN tags DROP DEFAULT,
-            ALTER COLUMN tags TYPE text[] USING (
-                CASE
-                    WHEN tags IS NULL OR jsonb_typeof(tags) <> 'array' THEN '{}'::text[]
-                    ELSE ARRAY(SELECT jsonb_array_elements_text(tags))
-                END
-            ),
-            ALTER COLUMN tags SET DEFAULT '{}'::text[];
+        BEGIN
+            ALTER TABLE incidents ADD COLUMN IF NOT EXISTS tags_tmp text[] DEFAULT '{}'::text[];
+            UPDATE incidents i
+               SET tags_tmp = COALESCE(
+                   (SELECT ARRAY_AGG(elem)
+                      FROM jsonb_array_elements_text(
+                          CASE WHEN jsonb_typeof(i.tags) = 'array' THEN i.tags ELSE '[]'::jsonb END
+                      ) AS elem),
+                   '{}'::text[]
+               );
+            ALTER TABLE incidents DROP COLUMN tags;
+            ALTER TABLE incidents RENAME COLUMN tags_tmp TO tags;
+            ALTER TABLE incidents ALTER COLUMN tags SET DEFAULT '{}'::text[];
+        EXCEPTION
+            WHEN OTHERS THEN
+                RAISE NOTICE 'Legacy incidents.tags jsonb->text[] migration skipped: %', SQLERRM;
+        END;
     END IF;
 
     IF EXISTS (
@@ -122,11 +132,16 @@ BEGIN
           AND column_name = 'last_receive_time'
           AND data_type = 'timestamp with time zone'
     ) THEN
-        ALTER TABLE incidents
-            ALTER COLUMN last_receive_time DROP DEFAULT,
-            ALTER COLUMN last_receive_time TYPE timestamp without time zone
-                USING (last_receive_time AT TIME ZONE 'UTC'),
-            ALTER COLUMN last_receive_time SET DEFAULT (NOW() at time zone 'utc');
+        BEGIN
+            ALTER TABLE incidents
+                ALTER COLUMN last_receive_time DROP DEFAULT,
+                ALTER COLUMN last_receive_time TYPE timestamp without time zone
+                    USING (last_receive_time AT TIME ZONE 'UTC'),
+                ALTER COLUMN last_receive_time SET DEFAULT (NOW() at time zone 'utc');
+        EXCEPTION
+            WHEN OTHERS THEN
+                RAISE NOTICE 'Legacy incidents.last_receive_time migration skipped: %', SQLERRM;
+        END;
     END IF;
 
     IF EXISTS (
@@ -135,7 +150,12 @@ BEGIN
           AND table_name = 'incidents'
           AND column_name = 'created_at'
     ) THEN
-        EXECUTE 'UPDATE incidents SET create_time = COALESCE(create_time, created_at AT TIME ZONE ''UTC'') WHERE create_time IS NULL AND created_at IS NOT NULL';
+        BEGIN
+            EXECUTE 'UPDATE incidents SET create_time = COALESCE(create_time, created_at AT TIME ZONE ''UTC'') WHERE create_time IS NULL AND created_at IS NOT NULL';
+        EXCEPTION
+            WHEN OTHERS THEN
+                RAISE NOTICE 'Legacy created_at backfill skipped: %', SQLERRM;
+        END;
     END IF;
 
     IF EXISTS (
@@ -144,7 +164,12 @@ BEGIN
           AND table_name = 'incidents'
           AND column_name = 'updated_at'
     ) THEN
-        EXECUTE 'UPDATE incidents SET update_time = COALESCE(update_time, updated_at AT TIME ZONE ''UTC'') WHERE update_time IS NULL AND updated_at IS NOT NULL';
+        BEGIN
+            EXECUTE 'UPDATE incidents SET update_time = COALESCE(update_time, updated_at AT TIME ZONE ''UTC'') WHERE update_time IS NULL AND updated_at IS NOT NULL';
+        EXCEPTION
+            WHEN OTHERS THEN
+                RAISE NOTICE 'Legacy updated_at backfill skipped: %', SQLERRM;
+        END;
     END IF;
 
     FOR col IN SELECT unnest(ARRAY['external_id', 'description', 'created_by', 'created_at', 'updated_at']) LOOP
@@ -155,7 +180,13 @@ BEGIN
               AND column_name = col
               AND is_nullable = 'NO'
         ) THEN
-            EXECUTE format('ALTER TABLE incidents ALTER COLUMN %I DROP NOT NULL', col);
+            BEGIN
+                EXECUTE format('ALTER TABLE incidents ALTER COLUMN %I DROP NOT NULL', col);
+            EXCEPTION
+                WHEN undefined_column THEN NULL;
+                WHEN OTHERS THEN
+                    RAISE NOTICE 'Could not drop NOT NULL on incidents.%: %', col, SQLERRM;
+            END;
         END IF;
     END LOOP;
 END$$;
@@ -180,7 +211,15 @@ UPDATE alerts a
 CREATE INDEX IF NOT EXISTS alerts_incident_id_idx ON alerts (incident_id);
 CREATE INDEX IF NOT EXISTS incidents_status_idx ON incidents (status);
 CREATE INDEX IF NOT EXISTS incidents_assignee_idx ON incidents (assignee);
-CREATE UNIQUE INDEX IF NOT EXISTS incidents_code_idx ON incidents (incident_code);
+
+DO $$
+BEGIN
+    CREATE UNIQUE INDEX IF NOT EXISTS incidents_code_idx ON incidents (incident_code);
+EXCEPTION
+    WHEN unique_violation THEN
+        RAISE NOTICE 'Duplicate incident_code rows detected; creating non-unique incidents_code_idx';
+        CREATE INDEX IF NOT EXISTS incidents_code_idx ON incidents (incident_code);
+END$$;
 
 
 CREATE TABLE IF NOT EXISTS notes (
