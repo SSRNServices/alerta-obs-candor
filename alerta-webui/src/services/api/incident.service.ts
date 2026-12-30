@@ -1,9 +1,27 @@
 import api from './index'
 import { path } from './path'
 
+function serializeParams(params: Record<string, any>): string {
+  const sp = new URLSearchParams()
+  Object.keys(params || {}).forEach(key => {
+    const val = params[key]
+    if (val === undefined || val === null || val === '') return
+    if (Array.isArray(val)) {
+      val.forEach(item => {
+        if (item !== undefined && item !== null && item !== '') {
+          sp.append(key, String(item))
+        }
+      })
+    } else {
+      sp.append(key, String(val))
+    }
+  })
+  return sp.toString()
+}
+
 export default {
   getIncidents(query: object) {
-    return api.get('/incidents', { params: query })
+    return api.get('/incidents', { params: query, paramsSerializer: serializeParams })
   },
   getIncident(incidentId: string) {
     return api.get(path`/incident/${incidentId}`)

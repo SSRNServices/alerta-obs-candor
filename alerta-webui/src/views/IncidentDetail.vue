@@ -1,11 +1,16 @@
 <template>
   <div class="incident-detail-page pa-3">
-    <v-card v-if="incident && incident.id">
-      <!-- Top Action Bar -->
+    <v-card
+      v-if="incident && incident.id"
+      flat
+      class="elevation-1"
+    >
+      <!-- Top Action Toolbar (no stray code pill) -->
       <v-toolbar
         flat
         dense
         color="grey lighten-4"
+        class="px-1"
       >
         <v-btn
           icon
@@ -37,7 +42,7 @@
           </v-icon>Ack
         </v-btn>
         <v-btn
-          v-else
+          v-if="incident.status === 'ack'"
           small
           flat
           @click="runAction('unack')"
@@ -124,6 +129,19 @@
         <v-btn
           small
           flat
+          color="primary"
+          @click="openLinkAlertsDialog"
+        >
+          <incident-icon
+            :size="18"
+            class="mr-1"
+          />
+          Link Alerts
+        </v-btn>
+
+        <v-btn
+          small
+          flat
           @click="noteDialog = true"
         >
           <v-icon
@@ -132,19 +150,6 @@
           >
             note_add
           </v-icon>Add Note
-        </v-btn>
-
-        <v-btn
-          small
-          flat
-          @click="copyCode"
-        >
-          <v-icon
-            left
-            small
-          >
-            content_copy
-          </v-icon>{{ incident.incidentCode }}
         </v-btn>
 
         <v-btn-toggle
@@ -161,16 +166,9 @@
           <v-btn
             flat
             small
-            value="6h"
+            value="2h"
           >
-            6H
-          </v-btn>
-          <v-btn
-            flat
-            small
-            value="24h"
-          >
-            24H
+            2H
           </v-btn>
           <v-btn
             flat
@@ -207,7 +205,7 @@
         @input="noteBannerDismissed = true"
       >
         <strong>{{ latestNote.user }}:</strong> {{ latestNote.text }}
-        <span class="ml-2 caption">({{ latestNote.createTime }})</span>
+        <span class="ml-2 caption">({{ formatTimestamp(latestNote.createTime) }})</span>
       </v-alert>
 
       <v-tabs
@@ -216,237 +214,223 @@
         slider-color="primary"
       >
         <v-tab>DETAILS</v-tab>
-        <v-tab>HISTORY ({{ (incident.history || []).length }})</v-tab>
+        <v-tab>HISTORY</v-tab>
 
         <!-- DETAILS TAB -->
         <v-tab-item>
-          <div class="pa-3">
-            <v-card
-              outline
-              class="pa-3 mb-3"
-            >
-              <div v-if="!editing">
-                <v-layout
-                  row
-                  wrap
-                  align-center
+          <!-- Clean Excitel Header Block -->
+          <div class="pa-4 incident-header-block">
+            <div v-if="!editing">
+              <v-layout
+                row
+                wrap
+                align-start
+              >
+                <v-flex
+                  xs12
+                  sm8
                 >
-                  <v-flex
-                    xs12
-                    sm8
-                    class="d-flex align-center"
-                  >
-                    <incident-icon
-                      :size="26"
-                      class="mr-2 primary--text"
-                    />
-                    <div>
-                      <div class="title">
-                        <span class="incident-code-badge mr-2">{{ incident.incidentCode }}</span>
-                        {{ incident.title }}
-                      </div>
-                      <div class="mt-1">
-                        <span :class="['label', 'mr-2', 'status-' + incident.status]">{{ incident.status | capitalize }}</span>
-                        <span :class="['label', 'label-' + (incident.severity || '').toLowerCase()]">{{ incident.severity | capitalize }}</span>
-                        <v-chip
-                          v-if="incident.attributes && incident.attributes.allAlertsClosed"
-                          small
-                          color="green lighten-4"
-                          text-color="green darken-3"
-                          class="ml-2 my-0"
-                        >
-                          All alerts closed
-                        </v-chip>
-                      </div>
-                    </div>
-                  </v-flex>
-                  <v-flex
-                    xs12
-                    sm4
-                    class="text-sm-right"
-                  >
-                    <div class="caption grey--text">
-                      Assignee
-                    </div>
-                    <div class="subheading font-weight-bold">
-                      {{ incident.assignee || 'Unassigned' }}
-                    </div>
-                  </v-flex>
-                </v-layout>
-
-                <v-divider class="my-2" />
-                <v-layout
-                  row
-                  wrap
-                  class="caption"
+                  <h2 class="headline font-weight-medium mb-2">
+                    {{ incident.title }}
+                  </h2>
+                  <div class="mb-3">
+                    <span :class="['label', 'mr-2', 'status-' + incident.status]">{{ incident.status | capitalize }}</span>
+                    <span :class="['label', 'label-' + (incident.severity || 'indeterminate').toLowerCase()]">{{ incident.severity | capitalize }}</span>
+                    <v-chip
+                      v-if="incident.attributes && incident.attributes.allAlertsClosed"
+                      small
+                      color="green lighten-4"
+                      text-color="green darken-3"
+                      class="ml-2 my-0"
+                    >
+                      All alerts closed
+                    </v-chip>
+                  </div>
+                </v-flex>
+                <v-flex
+                  xs12
+                  sm4
+                  class="text-sm-right"
                 >
-                  <v-flex
-                    xs6
-                    sm3
-                  >
-                    <strong>UUID:</strong> <span class="font-mono">{{ incident.id }}</span>
-                  </v-flex>
-                  <v-flex
-                    xs6
-                    sm3
-                  >
-                    <strong>Created:</strong> <date-time
-                      :value="incident.createTime"
-                      format="mediumDate"
-                    />
-                  </v-flex>
-                  <v-flex
-                    xs6
-                    sm3
-                  >
-                    <strong>Updated:</strong> <date-time
-                      :value="incident.updateTime"
-                      format="mediumDate"
-                    />
-                  </v-flex>
-                  <v-flex
-                    xs6
-                    sm3
-                  >
-                    <strong>Last Received:</strong> <date-time
-                      :value="incident.lastReceiveTime"
-                      format="mediumDate"
-                    />
-                  </v-flex>
-                </v-layout>
+                  <div class="d-inline-flex align-center">
+                    <span class="subheading font-weight-medium mr-2">{{ incident.assignee || 'Unassigned' }}</span>
+                    <v-avatar
+                      size="34"
+                      color="grey lighten-2"
+                    >
+                      <v-icon color="grey darken-2">
+                        person
+                      </v-icon>
+                    </v-avatar>
+                  </div>
+                </v-flex>
+              </v-layout>
 
-                <div class="mt-2">
-                  <strong class="caption mr-1">Tags:</strong>
-                  <span
-                    v-for="tag in incident.tags"
-                    :key="tag"
-                    class="label mr-1"
-                  >{{ tag }}</span>
-                  <span
-                    v-if="!incident.tags || !incident.tags.length"
-                    class="caption grey--text"
-                  >None</span>
+              <!-- Stacked metadata lines matching Excitel -->
+              <div class="metadata-stack body-2 grey--text text--darken-2 mb-3">
+                <div><strong>Created at:</strong> {{ formatTimestamp(incident.createTime) }}</div>
+                <div><strong>Updated at:</strong> {{ formatTimestamp(incident.updateTime) }}</div>
+                <div><strong>Last Receive Time:</strong> {{ formatTimestamp(incident.lastReceiveTime) }}</div>
+                <div v-if="externalId">
+                  <strong>External ID:</strong> {{ externalId }}
                 </div>
+                <div><strong>ID:</strong> <span class="font-mono">{{ cleanUuid }}</span></div>
               </div>
 
-              <div v-else>
-                <v-text-field
-                  v-model.trim="editForm.title"
-                  label="Title"
-                />
-                <v-layout
-                  row
-                  wrap
-                >
-                  <v-flex
-                    xs12
-                    sm6
-                    pr-sm-2
-                  >
-                    <v-select
-                      v-model="editForm.severity"
-                      :items="severities"
-                      label="Severity"
-                    />
-                  </v-flex>
-                  <v-flex
-                    xs12
-                    sm6
-                    pl-sm-2
-                  >
-                    <v-combobox
-                      v-model="editForm.assignee"
-                      :items="assigneeNames"
-                      label="Assignee"
-                      clearable
-                    />
-                  </v-flex>
-                </v-layout>
+              <!-- Outlined Tags field box (inline editable) -->
+              <div class="outlined-tags-box">
                 <v-combobox
-                  v-model="editForm.tags"
+                  v-model="inlineTags"
                   :items="existingTags"
-                  label="Incident Tags"
+                  label="Tags"
+                  outline
                   multiple
                   chips
                   deletable-chips
                   small-chips
+                  hide-details
+                  @change="saveInlineTags"
                 />
-                <v-btn
-                  color="primary"
-                  small
-                  @click="saveEdit"
-                >
-                  Save Changes
-                </v-btn>
               </div>
-            </v-card>
+            </div>
 
-            <!-- Linked Alerts Sub-table -->
-            <v-toolbar
-              flat
-              dense
-              color="grey lighten-4"
-              class="mb-2"
-            >
-              <v-toolbar-title class="subheading">
-                Linked Alerts ({{ filteredAlerts.length }})
-              </v-toolbar-title>
-              <v-spacer />
-              <v-btn
-                v-if="selectedAlerts.length"
-                small
-                color="error"
-                @click="removeSelectedAlerts"
+            <div v-else>
+              <v-text-field
+                v-model.trim="editForm.title"
+                label="Title"
+              />
+              <v-layout
+                row
+                wrap
               >
-                <v-icon
-                  left
-                  small
+                <v-flex
+                  xs12
+                  sm4
+                  pr-sm-2
                 >
-                  link_off
-                </v-icon>
-                REMOVE ({{ selectedAlerts.length }})
+                  <v-select
+                    v-model="editForm.severity"
+                    :items="severities"
+                    label="Severity"
+                  />
+                </v-flex>
+                <v-flex
+                  xs12
+                  sm4
+                  px-sm-1
+                >
+                  <v-combobox
+                    v-model="editForm.assignee"
+                    :items="assigneeNames"
+                    label="Assignee"
+                    clearable
+                  />
+                </v-flex>
+                <v-flex
+                  xs12
+                  sm4
+                  pl-sm-2
+                >
+                  <v-text-field
+                    v-model.trim="editForm.externalId"
+                    label="External ID"
+                  />
+                </v-flex>
+              </v-layout>
+              <v-combobox
+                v-model="editForm.tags"
+                :items="existingTags"
+                label="Tags"
+                outline
+                multiple
+                chips
+                deletable-chips
+                small-chips
+              />
+              <v-btn
+                color="primary"
+                small
+                @click="saveEdit"
+              >
+                Save Changes
               </v-btn>
-            </v-toolbar>
-
-            <v-data-table
-              v-model="selectedAlerts"
-              :headers="alertHeaders"
-              :items="filteredAlerts"
-              item-key="id"
-              select-all
-              hide-actions
-            >
-              <template #items="props">
-                <tr>
-                  <td>
-                    <v-checkbox
-                      v-model="props.selected"
-                      primary
-                      hide-details
-                    />
-                  </td>
-                  <td><span :class="['label', 'label-' + props.item.severity.toLowerCase()]">{{ props.item.severity | capitalize }}</span></td>
-                  <td>{{ props.item.status | capitalize }}</td>
-                  <td>
-                    <date-time
-                      :value="props.item.lastReceiveTime"
-                      format="mediumDate"
-                    />
-                  </td>
-                  <td>{{ props.item.duplicateCount }}</td>
-                  <td>{{ props.item.customer || (props.item.attributes && props.item.attributes.location) || '—' }}</td>
-                  <td>{{ (props.item.service || []).join(', ') }}</td>
-                  <td>
-                    <router-link :to="'/alert/' + props.item.id">
-                      {{ props.item.resource }}
-                    </router-link>
-                  </td>
-                  <td>{{ props.item.event }}</td>
-                  <td>{{ props.item.text }}</td>
-                </tr>
-              </template>
-            </v-data-table>
+            </div>
           </div>
+
+          <!-- Bulk remove bar only appears when linked alerts are selected -->
+          <v-toolbar
+            v-if="selectedAlerts.length"
+            flat
+            dense
+            color="blue lighten-5"
+          >
+            <span class="body-2 font-weight-medium">{{ selectedAlerts.length }} alert(s) selected</span>
+            <v-spacer />
+            <v-btn
+              small
+              color="error"
+              @click="removeSelectedAlerts"
+            >
+              <v-icon
+                left
+                small
+              >
+                link_off
+              </v-icon>
+              Remove from Incident
+            </v-btn>
+          </v-toolbar>
+
+          <v-divider />
+
+          <!-- Linked Alerts Table directly beneath header (no extra card wrapper) -->
+          <v-data-table
+            v-model="selectedAlerts"
+            :headers="alertHeaders"
+            :items="filteredAlerts"
+            item-key="id"
+            select-all
+            hide-actions
+          >
+            <template #items="props">
+              <tr>
+                <td>
+                  <v-checkbox
+                    v-model="props.selected"
+                    primary
+                    hide-details
+                  />
+                </td>
+                <td class="text-no-wrap">
+                  <span :class="['label', 'label-' + props.item.severity.toLowerCase()]">{{ props.item.severity | capitalize }}</span>
+                </td>
+                <td class="text-no-wrap">
+                  {{ props.item.status | capitalize }}
+                </td>
+                <td class="text-no-wrap">
+                  {{ formatTimestamp(props.item.lastReceiveTime) }}
+                </td>
+                <td class="text-no-wrap">
+                  {{ props.item.duplicateCount }}
+                </td>
+                <td class="text-no-wrap">
+                  {{ props.item.customer || (props.item.attributes && props.item.attributes.location) || '—' }}
+                </td>
+                <td class="text-no-wrap">
+                  {{ (props.item.service || []).join(', ') }}
+                </td>
+                <td class="text-no-wrap">
+                  <router-link :to="'/alert/' + props.item.id">
+                    {{ props.item.resource }}
+                  </router-link>
+                </td>
+                <td class="text-no-wrap">
+                  {{ props.item.event }}
+                </td>
+                <td>{{ props.item.text }}</td>
+              </tr>
+            </template>
+          </v-data-table>
         </v-tab-item>
 
         <!-- HISTORY TAB -->
@@ -465,10 +449,7 @@
                 >
                   <div class="caption grey--text">
                     <strong>{{ (entry.type || '').toUpperCase() }}</strong> • {{ entry.user }} •
-                    <date-time
-                      :value="entry.updateTime"
-                      format="longDate"
-                    />
+                    {{ formatTimestamp(entry.updateTime) }}
                   </div>
                   <div class="body-1 mt-1">
                     {{ entry.text }}
@@ -530,18 +511,90 @@
         </v-card-actions>
       </v-card>
     </v-dialog>
+
+    <!-- Link Alerts Dialog -->
+    <v-dialog
+      v-model="linkDialog"
+      max-width="720px"
+    >
+      <v-card>
+        <v-card-title class="title">
+          <incident-icon
+            :size="20"
+            class="mr-2 primary--text"
+          />
+          Link Alerts
+          <v-spacer />
+          <v-btn
+            icon
+            @click="linkDialog = false"
+          >
+            <v-icon>close</v-icon>
+          </v-btn>
+        </v-card-title>
+        <v-card-text>
+          <v-text-field
+            v-model="linkSearch"
+            label="Search alerts"
+            prepend-inner-icon="search"
+            clearable
+            @input="fetchLinkableAlerts"
+          />
+          <v-data-table
+            v-model="alertsToLink"
+            :headers="linkHeaders"
+            :items="linkableAlerts"
+            :loading="loadingLinkable"
+            item-key="id"
+            select-all
+            hide-actions
+          >
+            <template #items="props">
+              <tr>
+                <td>
+                  <v-checkbox
+                    v-model="props.selected"
+                    primary
+                    hide-details
+                  />
+                </td>
+                <td><span :class="['label', 'label-' + props.item.severity.toLowerCase()]">{{ props.item.severity | capitalize }}</span></td>
+                <td>{{ props.item.resource }}</td>
+                <td>{{ props.item.event }}</td>
+                <td>{{ props.item.text }}</td>
+              </tr>
+            </template>
+          </v-data-table>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn
+            flat
+            @click="linkDialog = false"
+          >
+            {{ $t('Cancel') }}
+          </v-btn>
+          <v-btn
+            color="primary"
+            :disabled="!alertsToLink.length"
+            @click="confirmLinkAlerts"
+          >
+            Link Selected ({{ alertsToLink.length }})
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </div>
 </template>
 
 <script>
 import moment from 'moment'
-import DateTime from '@/components/lib/DateTime.vue'
+import AlertsApi from '@/services/api/alert.service'
 import IncidentIcon from '@/components/lib/IncidentIcon.vue'
 
 export default {
   name: 'IncidentDetail',
   components: {
-    DateTime,
     IncidentIcon
   },
   props: {
@@ -553,13 +606,19 @@ export default {
   data: () => ({
     activeTab: 0,
     editing: false,
-    editForm: { title: '', severity: 'indeterminate', assignee: null, tags: [] },
+    editForm: { title: '', severity: 'indeterminate', assignee: null, externalId: '', tags: [] },
+    inlineTags: [],
     severities: ['critical', 'major', 'minor', 'warning', 'indeterminate', 'normal', 'ok', 'cleared'],
     selectedAlerts: [],
     noteDialog: false,
     noteText: '',
     noteBannerDismissed: false,
     timeRange: null,
+    linkDialog: false,
+    linkSearch: '',
+    linkableAlerts: [],
+    alertsToLink: [],
+    loadingLinkable: false,
     alertHeaders: [
       { text: 'Severity', value: 'severity' },
       { text: 'Status', value: 'status' },
@@ -570,11 +629,24 @@ export default {
       { text: 'Resource', value: 'resource' },
       { text: 'Event', value: 'event' },
       { text: 'Description', value: 'text' }
+    ],
+    linkHeaders: [
+      { text: 'Severity', value: 'severity', sortable: false },
+      { text: 'Resource', value: 'resource', sortable: false },
+      { text: 'Event', value: 'event', sortable: false },
+      { text: 'Description', value: 'text', sortable: false }
     ]
   }),
   computed: {
     incident() {
       return this.$store.state.incidents.incident || {}
+    },
+    cleanUuid() {
+      return String(this.incident.id || '').replace(/\/+/g, '')
+    },
+    externalId() {
+      const attrs = this.incident.attributes || {}
+      return this.incident.externalId || attrs.externalId || attrs.external_id || ''
     },
     isLoading() {
       return this.$store.state.incidents.isLoading
@@ -588,7 +660,7 @@ export default {
     },
     filteredAlerts() {
       const alerts = this.incident.alerts || []
-      const hoursMap = { '1h': 1, '6h': 6, '24h': 24 }
+      const hoursMap = { '1h': 1, '2h': 2 }
       if (!this.timeRange || !hoursMap[this.timeRange]) return alerts
       const cutoff = moment.utc().subtract(hoursMap[this.timeRange], 'hours')
       return alerts.filter(a => moment.utc(a.lastReceiveTime).isAfter(cutoff))
@@ -611,12 +683,22 @@ export default {
   watch: {
     id() {
       this.loadIncident()
+    },
+    incident: {
+      immediate: true,
+      handler(val) {
+        this.inlineTags = Array.isArray(val && val.tags) ? val.tags.slice() : []
+      }
     }
   },
   mounted() {
     this.loadIncident()
   },
   methods: {
+    formatTimestamp(iso) {
+      if (!iso) return '—'
+      return moment.utc(iso).local().format('ddd D MMM, YYYY HH:mm:ss')
+    },
     loadIncident() {
       this.$store.dispatch('incidents/getIncident', this.id).then(() => {
         this.noteBannerDismissed = false
@@ -629,12 +711,28 @@ export default {
           title: this.incident.title || '',
           severity: this.incident.severity || 'indeterminate',
           assignee: this.incident.assignee || null,
+          externalId: this.externalId,
           tags: (this.incident.tags || []).slice()
         }
       }
     },
+    saveInlineTags(tags) {
+      const cleaned = (tags || []).map(t => String(t).trim()).filter(Boolean)
+      this.$store.dispatch('incidents/updateIncident', [this.incident.id, { tags: cleaned }]).then(() => {
+        this.loadIncident()
+      })
+    },
     saveEdit() {
-      this.$store.dispatch('incidents/updateIncident', [this.incident.id, this.editForm]).then(() => {
+      const payload = {
+        title: this.editForm.title,
+        severity: this.editForm.severity,
+        assignee: this.editForm.assignee || null,
+        tags: this.editForm.tags,
+        attributes: Object.assign({}, this.incident.attributes || {}, {
+          externalId: this.editForm.externalId || null
+        })
+      }
+      this.$store.dispatch('incidents/updateIncident', [this.incident.id, payload]).then(() => {
         this.editing = false
         this.loadIncident()
       })
@@ -659,31 +757,52 @@ export default {
         this.loadIncident()
       })
     },
+    openLinkAlertsDialog() {
+      this.alertsToLink = []
+      this.linkSearch = ''
+      this.linkDialog = true
+      this.fetchLinkableAlerts()
+    },
+    fetchLinkableAlerts() {
+      this.loadingLinkable = true
+      const params = { status: ['open', 'ack'], 'page-size': 50 }
+      if (this.linkSearch) params.q = this.linkSearch
+      AlertsApi.getAlerts(params)
+        .then(res => {
+          const existingIds = new Set((this.incident.alerts || []).map(a => a.id))
+          this.linkableAlerts = (res.alerts || []).filter(a => !existingIds.has(a.id))
+        })
+        .finally(() => {
+          this.loadingLinkable = false
+        })
+    },
+    confirmLinkAlerts() {
+      const ids = this.alertsToLink.map(a => a.id)
+      if (!ids.length) return
+      this.$store.dispatch('incidents/linkAlerts', [this.incident.id, ids]).then(() => {
+        this.linkDialog = false
+        this.loadIncident()
+      })
+    },
     confirmDelete() {
       if (!confirm('Delete this incident and unlink all alerts?')) return
       this.$store.dispatch('incidents/deleteIncident', this.incident.id).then(() => {
         this.$router.push('/incidents')
       })
-    },
-    copyCode() {
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(this.incident.incidentCode)
-      }
-      this.$store.dispatch('notifications/success', `Copied ${this.incident.incidentCode}`)
     }
   }
 }
 </script>
 
 <style scoped>
-.incident-code-badge {
-  font-family: monospace;
-  font-size: 12px;
-  font-weight: 700;
-  color: #1565c0;
-  background: #e3f2fd;
-  padding: 2px 6px;
-  border-radius: 3px;
+.incident-header-block {
+  background: #fff;
+}
+.metadata-stack > div {
+  line-height: 1.6;
+}
+.outlined-tags-box {
+  max-width: 720px;
 }
 .font-mono {
   font-family: monospace;

@@ -1,29 +1,22 @@
 <template>
   <div class="incidents-page pa-3">
-    <v-card>
+    <v-card
+      flat
+      class="elevation-1"
+    >
+      <!-- Clean flat Excitel top bar: ADD INCIDENT left, Incident Owner + filter funnel right -->
       <v-toolbar
         flat
         dense
         color="white"
+        class="incidents-topbar px-2"
       >
-        <incident-icon
-          :size="22"
-          class="mr-2 primary--text"
-        />
-        <v-toolbar-title class="mr-3">
-          {{ $t('Incidents') }}
-        </v-toolbar-title>
         <v-btn
           color="primary"
           small
+          class="ma-0"
           @click="openCreateDialog"
         >
-          <v-icon
-            left
-            small
-          >
-            add
-          </v-icon>
           {{ $t('AddIncident') }}
         </v-btn>
         <v-spacer />
@@ -32,7 +25,7 @@
           :items="ownerItems"
           item-text="text"
           item-value="value"
-          :label="$t('IncidentOwner')"
+          placeholder="Incident Owner"
           clearable
           hide-details
           single-line
@@ -41,6 +34,7 @@
         />
         <v-btn
           icon
+          small
           title="Refresh"
           @click="fetchIncidents"
         >
@@ -48,6 +42,7 @@
         </v-btn>
         <v-btn
           icon
+          small
           title="Filters"
           @click="filterDrawer = !filterDrawer"
         >
@@ -68,77 +63,56 @@
         class="incidents-table"
       >
         <template #items="{ item }">
+          <!-- Row line 1: Status | Severity | Last Received | Duration | Last Updated | Title | Alerts | Assignee | Actions -->
           <tr
-            class="incident-row"
+            :class="['incident-row', { 'has-subrow': hasSubrow(item) }]"
             @click="openDetail(item.id)"
           >
             <td class="text-no-wrap">
               <span :class="['label', 'status-' + item.status]">{{ item.status | capitalize }}</span>
-              <div
-                v-if="latestNote(item)"
-                class="note-preview caption grey--text text--darken-2 mt-1"
-              >
-                <strong>{{ latestNote(item).user }}:</strong> {{ latestNote(item).text }}
-                <span class="grey--text">({{ noteAge(latestNote(item).createTime) }})</span>
-              </div>
             </td>
             <td class="text-no-wrap">
-              <span :class="['label', 'label-' + item.severity.toLowerCase()]">{{ item.severity | capitalize }}</span>
+              <span :class="['label', 'label-' + (item.severity || 'indeterminate').toLowerCase()]">{{ item.severity | capitalize }}</span>
             </td>
             <td class="text-no-wrap">
-              <date-time
-                :value="item.lastReceiveTime"
-                format="mediumDate"
-              />
+              {{ relativeTime(item.lastReceiveTime) }}
             </td>
             <td class="text-no-wrap font-mono">
               {{ liveDuration(item) }}
             </td>
             <td class="text-no-wrap">
-              <date-time
-                :value="item.updateTime"
-                format="mediumDate"
-              />
+              {{ relativeTime(item.updateTime) }}
             </td>
-            <td>
-              <div class="d-flex align-center">
-                <span class="incident-code-badge mr-2">{{ item.incidentCode }}</span>
-                <strong>{{ item.title }}</strong>
-                <v-chip
-                  v-if="item.attributes && item.attributes.allAlertsClosed"
-                  small
-                  color="green lighten-4"
-                  text-color="green darken-3"
-                  class="ml-2 my-0"
-                >
-                  All alerts closed
-                </v-chip>
-              </div>
-              <div
-                v-if="item.tags && item.tags.length"
-                class="mt-1"
+            <td class="incident-title-cell">
+              <span class="font-weight-medium">{{ item.title }}</span>
+              <v-chip
+                v-if="item.attributes && item.attributes.allAlertsClosed"
+                small
+                color="green lighten-4"
+                text-color="green darken-3"
+                class="ml-2 my-0"
               >
-                <span class="caption grey--text mr-1">Tags:</span>
-                <span
-                  v-for="tag in item.tags"
-                  :key="tag"
-                  class="label mr-1"
-                >{{ tag }}</span>
-              </div>
+                All alerts closed
+              </v-chip>
             </td>
             <td class="text-no-wrap">
               <v-btn
                 flat
                 small
                 color="primary"
-                class="ma-0 px-2"
+                class="ma-0 px-2 text-lowercase"
                 @click.stop="openAlertsQuickView(item)"
               >
                 {{ item.alertCount }} {{ item.alertCount === 1 ? 'alert' : 'alerts' }}
               </v-btn>
             </td>
-            <td class="text-no-wrap">
-              {{ item.assignee || 'Unassigned' }}
+            <td class="assignee-cell">
+              <span
+                class="assignee-ellipsis"
+                :title="item.assignee || 'Unassigned'"
+              >
+                {{ item.assignee || 'Unassigned' }}
+              </span>
             </td>
             <td class="text-no-wrap">
               <v-btn
@@ -147,6 +121,7 @@
                 small
                 flat
                 title="Reopen"
+                class="ma-0"
                 @click.stop="quickAction(item, 'open')"
               >
                 <v-icon small>
@@ -159,6 +134,7 @@
                 small
                 flat
                 title="Refresh"
+                class="ma-0"
                 @click.stop="fetchIncidents"
               >
                 <v-icon small>
@@ -166,11 +142,25 @@
                 </v-icon>
               </v-btn>
               <v-btn
-                v-if="item.status !== 'ack' && item.status !== 'closed'"
+                v-if="item.status === 'ack'"
+                icon
+                small
+                flat
+                title="Unack"
+                class="ma-0"
+                @click.stop="quickAction(item, 'unack')"
+              >
+                <v-icon small>
+                  undo
+                </v-icon>
+              </v-btn>
+              <v-btn
+                v-else-if="item.status !== 'closed'"
                 icon
                 small
                 flat
                 title="Ack"
+                class="ma-0"
                 @click.stop="quickAction(item, 'ack')"
               >
                 <v-icon small>
@@ -183,12 +173,43 @@
                 small
                 flat
                 title="Close"
+                class="ma-0"
                 @click.stop="openCloseDialog(item)"
               >
                 <v-icon small>
                   highlight_off
                 </v-icon>
               </v-btn>
+            </td>
+          </tr>
+
+          <!-- Row line 2: Latest note left (under Status->Last Updated) | Tags right (under Title->Actions) -->
+          <tr
+            v-if="hasSubrow(item)"
+            class="incident-subrow"
+            @click="openDetail(item.id)"
+          >
+            <td
+              colspan="5"
+              class="subrow-note-cell caption grey--text text--darken-2"
+            >
+              <template v-if="latestNote(item)">
+                <strong>{{ latestNote(item).user }}:</strong> {{ latestNote(item).text }}
+                <span class="grey--text">({{ compactAge(latestNote(item).createTime) }})</span>
+              </template>
+            </td>
+            <td
+              colspan="4"
+              class="subrow-tags-cell"
+            >
+              <template v-if="item.tags && item.tags.length">
+                <span class="caption grey--text text--darken-1 mr-1">Tags:</span>
+                <span
+                  v-for="tag in item.tags"
+                  :key="tag"
+                  class="label tag-pill mr-1"
+                >{{ tag }}</span>
+              </template>
             </td>
           </tr>
         </template>
@@ -452,7 +473,7 @@
     >
       <v-card>
         <v-card-title class="title">
-          Linked Alerts — {{ quickIncident.incidentCode }} {{ quickIncident.title }}
+          Linked Alerts — {{ quickIncident.title }}
           <v-spacer />
           <v-btn
             icon
@@ -470,7 +491,9 @@
           >
             <template #items="{ item }">
               <tr>
-                <td><span :class="['label', 'label-' + item.severity.toLowerCase()]">{{ item.severity | capitalize }}</span></td>
+                <td>
+                  <span :class="['label', 'label-' + item.severity.toLowerCase()]">{{ item.severity | capitalize }}</span>
+                </td>
                 <td>{{ item.status | capitalize }}</td>
                 <td>
                   <router-link :to="'/alert/' + item.id">
@@ -491,14 +514,12 @@
 <script>
 import debounce from 'lodash/debounce'
 import moment from 'moment'
-import DateTime from '@/components/lib/DateTime.vue'
 import IncidentIcon from '@/components/lib/IncidentIcon.vue'
 import IncidentsApi from '@/services/api/incident.service'
 
 export default {
   name: 'Incidents',
   components: {
-    DateTime,
     IncidentIcon
   },
   data: () => ({
@@ -506,7 +527,7 @@ export default {
     searchText: '',
     filterStatuses: ['open', 'ack'],
     allStatuses: ['open', 'ack', 'shelved', 'closed'],
-    selectedOwner: '',
+    selectedOwner: null,
     datePreset: 'latest',
     customFrom: '',
     customTo: '',
@@ -664,7 +685,7 @@ export default {
     resetFilters() {
       this.searchText = ''
       this.filterStatuses = ['open', 'ack']
-      this.selectedOwner = ''
+      this.selectedOwner = null
       this.datePreset = 'latest'
       this.$store.dispatch('incidents/setFilter', {
         text: null,
@@ -675,12 +696,25 @@ export default {
       this.syncHash()
       this.fetchIncidents()
     },
+    hasSubrow(item) {
+      return Boolean(this.latestNote(item) || (item.tags && item.tags.length))
+    },
     latestNote(item) {
       const notes = item.notes || []
       return notes.length ? notes[notes.length - 1] : null
     },
-    noteAge(iso) {
-      return moment.utc(iso).fromNow()
+    relativeTime(iso) {
+      if (!iso) return '—'
+      return moment.utc(iso).from(moment.utc(this.nowTick))
+    },
+    compactAge(iso) {
+      if (!iso) return ''
+      const sec = Math.max(0, Math.floor((this.nowTick - moment.utc(iso).valueOf()) / 1000))
+      if (sec < 60) return `${sec} sec. ago`
+      if (sec < 3600) return `${Math.floor(sec / 60)} min. ago`
+      if (sec < 86400) return `${Math.floor(sec / 3600)} hr. ago`
+      const d = Math.floor(sec / 86400)
+      return d === 1 ? '1 day ago' : `${d} days ago`
     },
     liveDuration(item) {
       const start = moment.utc(item.createTime).valueOf()
@@ -691,7 +725,7 @@ export default {
       return `${h}:${m}:${s}`
     },
     openDetail(id) {
-      this.$router.push(`/incidents/${id}`)
+      this.$router.push(`/incidents/${String(id).replace(/\/+$/, '')}`)
     },
     openCreateDialog() {
       this.newInc = {
@@ -764,22 +798,47 @@ export default {
 .incident-row {
   cursor: pointer;
 }
-.incident-code-badge {
-  font-family: monospace;
-  font-size: 11px;
-  font-weight: 700;
-  color: #1565c0;
-  background: #e3f2fd;
-  padding: 1px 6px;
-  border-radius: 3px;
+.incident-row.has-subrow td {
+  border-bottom: none !important;
+}
+.incident-subrow {
+  cursor: pointer;
+  background-color: #fafafa;
+}
+.incident-subrow td {
+  height: auto !important;
+  padding: 2px 12px 8px 12px !important;
+  border-top: none !important;
+  border-bottom: 1px solid #e0e0e0 !important;
+}
+.subrow-note-cell {
+  white-space: normal !important;
+  line-height: 1.3;
+}
+.subrow-tags-cell {
+  white-space: normal !important;
+}
+.incident-title-cell {
+  min-width: 240px;
+  white-space: normal !important;
+}
+.assignee-cell {
+  max-width: 150px;
+}
+.assignee-ellipsis {
+  display: inline-block;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.tag-pill {
+  background-color: #607d8b;
+  color: #fff;
 }
 .font-mono {
   font-family: monospace;
-}
-.note-preview {
-  max-width: 260px;
-  white-space: normal;
-  line-height: 1.25;
 }
 .status-open { background-color: #f5824a; }
 .status-ack { background-color: #f9a825; color: #1a1a1a; }

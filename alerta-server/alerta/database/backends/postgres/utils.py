@@ -229,7 +229,7 @@ class Alerts(QueryBuilder):
 class Incidents(QueryBuilder):
 
     VALID_PARAMS = {
-        # field (column, sort-by, direction)
+        # field (column, sort-by, direction) — direction=1 so '-field' means DESC matching WebUI
         'id': ('i.id::text', 'i.id', 1),
         'incidentCode': ('i.incident_code', 'i.incident_code', 1),
         'title': ('i.title', 'i.title', 1),
@@ -238,11 +238,19 @@ class Incidents(QueryBuilder):
         'assignee': ('i.assignee', 'i.assignee', 1),
         'tag': ('i.tags', None, 0),
         'tags': (None, 'i.tags', 1),
-        'createTime': ('i.create_time', 'i.create_time', -1),
-        'updateTime': ('i.update_time', 'i.update_time', -1),
-        'lastReceiveTime': ('i.last_receive_time', 'i.last_receive_time', -1),
-        'alertCount': (None, 'alert_count', -1),
+        'createTime': ('i.create_time', 'i.create_time', 1),
+        'updateTime': ('i.update_time', 'i.update_time', 1),
+        'lastReceiveTime': ('i.last_receive_time', 'i.last_receive_time', 1),
+        'alertCount': (None, 'alert_count', 1),
     }
+
+    @staticmethod
+    def _getlist_any(params: MultiDict, *names: str):
+        values = []
+        for name in names:
+            values.extend(params.getlist(name))
+            values.extend(params.getlist(f'{name}[]'))
+        return [v for v in values if v not in (None, '')]
 
     @staticmethod
     def from_params(params: MultiDict, customers=None, query_time=None):
@@ -256,7 +264,7 @@ class Incidents(QueryBuilder):
             query.append(
                 "AND (i.title ILIKE %(inc_search)s OR COALESCE(i.incident_code, '') ILIKE %(inc_search)s"
                 " OR COALESCE(i.assignee, '') ILIKE %(inc_search)s"
-                " OR array_to_string(COALESCE(i.tags, '{}'), ' ') ILIKE %(inc_search)s"
+                " OR array_to_string(COALESCE(i.tags, ARRAY[]::text[]), ' ') ILIKE %(inc_search)s"
                 " OR COALESCE(i.notes::text, '') ILIKE %(inc_search)s)"
             )
             qvars['inc_search'] = f'%{escaped}%'
@@ -266,41 +274,41 @@ class Incidents(QueryBuilder):
         to_date = params.get('to-date', default=query_time, type=DateTime.parse)
         if from_date:
             query.append('AND i.last_receive_time >= %(from_date)s')
-            qvars['from_date'] = from_date.replace(tzinfo=pytz.utc)
+            qvars['from_date'] = from_date.replace(tzinfo=None)
         if to_date:
             query.append('AND i.last_receive_time <= %(to_date)s')
-            qvars['to_date'] = to_date.replace(tzinfo=pytz.utc)
+            qvars['to_date'] = to_date.replace(tzinfo=None)
 
         # id / incidentCode
-        ids = params.getlist('id')
+        ids = Incidents._getlist_any(params, 'id')
         if ids:
             query.append('AND i.id::text = ANY(%(inc_ids)s)')
             qvars['inc_ids'] = ids
-        codes = [c.lower() for c in params.getlist('incidentCode') if c]
+        codes = [c.lower() for c in Incidents._getlist_any(params, 'incidentCode')]
         if codes:
             query.append('AND LOWER(i.incident_code) = ANY(%(inc_codes)s)')
             qvars['inc_codes'] = codes
 
         # title
-        titles = params.getlist('title')
+        titles = Incidents._getlist_any(params, 'title')
         if titles:
             query.append('AND i.title ILIKE %(inc_title)s')
             qvars['inc_title'] = f'%{titles[0]}%'
 
         # severity
-        sevs = [s.lower() for s in params.getlist('severity') if s]
+        sevs = [s.lower() for s in Incidents._getlist_any(params, 'severity')]
         if sevs:
             query.append('AND i.severity = ANY(%(inc_severities)s)')
             qvars['inc_severities'] = sevs
 
         # status
-        statuses = [s.lower() for s in params.getlist('status') if s]
+        statuses = [s.lower() for s in Incidents._getlist_any(params, 'status')]
         if statuses:
             query.append('AND i.status = ANY(%(inc_statuses)s)')
             qvars['inc_statuses'] = statuses
 
         # assignee (supports __unassigned__)
-        assignees = params.getlist('assignee')
+        assignees = Incidents._getlist_any(params, 'assignee')
         if assignees:
             clauses = []
             named = []
@@ -316,7 +324,7 @@ class Incidents(QueryBuilder):
                 query.append('AND (' + ' OR '.join(clauses) + ')')
 
         # tags
-        filter_tags = [t for t in (params.getlist('tag') + params.getlist('tags')) if t]
+        filter_tags = Incidents._getlist_any(params, 'tag', 'tags')
         if filter_tags:
             query.append('AND i.tags && %(filter_tags)s')
             qvars['filter_tags'] = filter_tags

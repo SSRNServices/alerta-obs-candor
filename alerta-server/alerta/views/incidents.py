@@ -61,7 +61,7 @@ def list_incidents():
     return jsonify(
         status='ok',
         incidents=[i.serialize for i in incidents],
-        total=paging.total,
+        total=total,
         page=paging.page,
         pageSize=paging.page_size,
         pages=paging.pages,

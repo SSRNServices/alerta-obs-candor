@@ -85,13 +85,13 @@
                     type="button"
                     class="incident-badge-btn"
                     v-on="on"
-                    @click.stop="$router.push('/incidents/' + props.item.incidentId)"
+                    @click.stop="$router.push('/incidents/' + String(props.item.incidentId).replace(/\/+$/, ''))"
                   >
                     <incident-icon :size="16" />
                     <span class="incident-badge-code">{{ props.item.incidentCode || props.item.incidentId.slice(0, 8) }}</span>
                   </button>
                 </template>
-                <span>{{ props.item.incidentTitle || props.item.incidentCode }}</span>
+                <span>Open Incident</span>
               </v-tooltip>
             </span>
             <span
