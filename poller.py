@@ -32,6 +32,7 @@ def build_bridge(config: Config) -> ObserviumAlertaBridge:
         timeout=config.http_timeout_seconds,
         max_retries=config.http_max_retries,
         backoff_factor=config.http_backoff_factor,
+        preserve_incident_attributes=config.preserve_incident_attributes,
     )
     state_store = StateStore(config.state_file)
     db_reader: ObserviumDBReader | None = None

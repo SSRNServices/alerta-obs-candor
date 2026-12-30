@@ -12,7 +12,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY config.py state.py observium_client.py alerta_client.py bridge.py poller.py app.py ./
+COPY config.py state.py observium_client.py alerta_client.py bridge.py poller.py incidents.py app.py ./
 
 RUN groupadd --system appuser && useradd --system --gid appuser --home /app appuser \
     && mkdir -p /data \

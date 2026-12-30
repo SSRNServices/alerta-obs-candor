@@ -74,6 +74,8 @@ services:
     depends_on:
       alerta-obs-api:
         condition: service_healthy
+      obs-alerta-bridge:
+        condition: service_started
     ports:
       - "${ALERTA_BIND_ADDR:-127.0.0.1}:${ALERTA_UI_PORT:-8089}:80"
     volumes:
@@ -102,6 +104,8 @@ services:
     container_name: candor-obs-alerta-bridge
     restart: unless-stopped
     depends_on:
+      alerta-obs-postgres:
+        condition: service_healthy
       alerta-obs-api:
         condition: service_healthy
     env_file:
@@ -109,6 +113,7 @@ services:
     environment:
       STATE_FILE: /data/state.json
       ALERTA_API_URL: http://alerta-obs-api:8080/api
+      INCIDENTS_DATABASE_URL: postgres://alerta:${ALERTA_DB_PASSWORD:?ALERTA_DB_PASSWORD must be set in .env}@alerta-obs-postgres:5432/alerta_obs
     ports:
       - "127.0.0.1:${LISTEN_PORT:-8095}:${LISTEN_PORT:-8095}"
     volumes:

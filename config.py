@@ -156,6 +156,11 @@ class Config:
     listen_port: int = 8095
     webhook_secret: str = ""
 
+    # Incident management (PostgreSQL-backed inside alerta_obs DB)
+    incidents_database_url: str = ""
+    incidents_auth_required: bool = True
+    preserve_incident_attributes: bool = True
+
     # Logging
     log_level: str = "INFO"
 
@@ -298,6 +303,9 @@ class Config:
             listen_host=source.get("LISTEN_HOST", "0.0.0.0").strip(),
             listen_port=_parse_int(source.get("LISTEN_PORT"), 8095, minimum=1),
             webhook_secret=source.get("WEBHOOK_SECRET", "").strip(),
+            incidents_database_url=source.get("INCIDENTS_DATABASE_URL", "").strip(),
+            incidents_auth_required=_parse_bool(source.get("INCIDENTS_AUTH_REQUIRED"), True),
+            preserve_incident_attributes=_parse_bool(source.get("PRESERVE_INCIDENT_ATTRIBUTES"), True),
             log_level=source.get("LOG_LEVEL", "INFO").strip().upper(),
         )
         # Validate regexes eagerly so startup fails loudly on bad patterns

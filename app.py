@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from alerta_client import AlertaClient, AlertaClientError
 from bridge import normalize_webhook_payload
 from config import Config
+from incidents import IncidentRepository, PostgresIncidentRepository, create_incidents_router
 from poller import PollerRunner, build_bridge, configure_logging
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ def create_app(
     *,
     runner: PollerRunner | None = None,
     alerta_client: AlertaClient | None = None,
+    incident_repo: IncidentRepository | None = None,
     start_poller: bool | None = None,
 ) -> FastAPI:
     cfg = config or Config.from_env()
@@ -56,27 +58,51 @@ def create_app(
         timeout=cfg.http_timeout_seconds,
         max_retries=cfg.http_max_retries,
         backoff_factor=cfg.http_backoff_factor,
+        preserve_incident_attributes=cfg.preserve_incident_attributes,
     )
+    repo = incident_repo
+    if repo is None and cfg.incidents_database_url:
+        repo = PostgresIncidentRepository(cfg.incidents_database_url)
+
     poller_runner = runner
     if poller_runner is None and should_start_poller and not runtime_issues:
         poller_runner = PollerRunner(build_bridge(cfg), cfg.poll_interval_seconds)
 
+    incidents_state = {"ready": False}
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if repo is not None:
+            try:
+                repo.init_schema()
+                incidents_state["ready"] = True
+            except Exception as exc:
+                logger.error("Failed to initialize incident PostgreSQL schema on startup: %s", exc)
         if poller_runner is not None and should_start_poller:
             poller_runner.start()
         yield
         if poller_runner is not None and should_start_poller:
             poller_runner.stop()
+        if repo is not None:
+            repo.close()
 
     app = FastAPI(
         title="Observium -> Alerta Sync & Alerting Bridge",
-        version="1.0.0",
+        version="1.1.0",
         lifespan=lifespan,
     )
     app.state.config = cfg
     app.state.poller = poller_runner
     app.state.alerta = alerta
+    app.state.incident_repo = repo
+
+    app.include_router(
+        create_incidents_router(
+            repo,
+            alerta,
+            auth_required=cfg.incidents_auth_required,
+        )
+    )
 
     def require_webhook_auth(
         x_webhook_secret: str | None = Header(default=None),
@@ -92,6 +118,8 @@ def create_app(
             "service": "candor-obs-alerta-bridge",
             "poller_enabled": should_start_poller,
             "poller_running": poller_info.get("running", False),
+            "incidents_db_configured": repo is not None,
+            "incidents_db_ready": incidents_state["ready"],
             "config_issues": runtime_issues,
         }
 
@@ -108,6 +136,9 @@ def create_app(
             "monitor_health": cfg.monitor_health,
             "monitor_eventlog": cfg.monitor_eventlog,
             "monitor_alerts": cfg.monitor_alerts,
+            "incidents_db_configured": repo is not None,
+            "incidents_db_ready": incidents_state["ready"],
+            "preserve_incident_attributes": cfg.preserve_incident_attributes,
             "thresholds": {
                 "util_warning_pct": cfg.util_warning_pct,
                 "util_major_pct": cfg.util_major_pct,
