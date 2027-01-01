@@ -1479,4 +1479,235 @@ def test_alertad_conf_rejects_heartbeat_ok_allows_fail_and_devices(monkeypatch: 
     assert policy.pre_receive(dev_alert) is dev_alert
 
 
+def test_clean_location_filters_beijing_china_case_insensitive() -> None:
+    assert clean_location("Beijing China") == ""
+    assert clean_location("beijing china") == ""
+    assert clean_location("  BEIJING   CHINA  ") == ""
+    assert clean_location("Beijing, China") == ""
+    assert clean_location("Beijing") == ""
+    assert clean_location("North Delhi") == "North Delhi"
+    assert clean_location("South Delhi") == "South Delhi"
+    assert clean_location("West Delhi") == "West Delhi"
+    assert clean_location("East Delhi") == "East Delhi"
+    assert clean_location("Delhi NCR") == "Delhi NCR"
+    assert build_tags("Beijing China", ["network"]) == ["network"]
+
+
+def test_observium_device_cache_ttl_refresh_and_sanitize() -> None:
+    now = [100.0]
+    session = MagicMock(spec=requests.Session)
+    session.headers = {}
+    session.request.side_effect = [
+        FakeResponse(
+            200,
+            {
+                "status": "ok",
+                "devices": {
+                    "10": {"hostname": "ashok-vihar", "status": "1", "location": "Beijing China"}
+                },
+            },
+        ),
+        FakeResponse(
+            200,
+            {
+                "status": "ok",
+                "devices": {
+                    "10": {"hostname": "ashok-vihar", "status": "1", "location": "North Delhi"}
+                },
+            },
+        ),
+    ]
+    client = ObserviumClient(
+        "https://obs.ssrnservices.in",
+        "admin",
+        "secret",
+        max_retries=0,
+        device_cache_ttl_seconds=300.0,
+        session=session,
+        monotonic_fn=lambda: now[0],
+    )
+
+    assert client.is_device_cache_stale() is True
+    assert client.get_device_location(hostname="ASHOK-VIHAR", refresh_if_stale=True) == ""
+    assert client.is_device_cache_stale() is False
+    assert client.get_device_location(hostname="ASHOK-VIHAR", refresh_if_stale=True) == ""
+    assert session.request.call_count == 1
+
+    # Advance past 5-minute TTL -> refreshes from Observium and picks up updated location
+    now[0] = 405.0
+    assert client.is_device_cache_stale() is True
+    assert client.get_device_location(hostname="ASHOK-VIHAR", refresh_if_stale=True) == "North Delhi"
+    assert session.request.call_count == 2
+    assert client.get_known_locations() == {"North Delhi"}
+
+
+def test_alerta_client_untags_stale_and_beijing_before_send() -> None:
+    session = MagicMock(spec=requests.Session)
+    session.headers = {}
+    session.request.side_effect = [
+        FakeResponse(
+            200,
+            {
+                "alerts": [
+                    {
+                        "id": "alert-ashok",
+                        "environment": "Production",
+                        "resource": "ASHOK-VIHAR",
+                        "event": "Device status",
+                        "status": "open",
+                        "tags": ["network", "South Delhi", "Beijing China", "nsa"],
+                        "attributes": {"location": "South Delhi"},
+                    }
+                ]
+            },
+        ),
+        FakeResponse(200, {"status": "ok"}),
+    ]
+    session.post.return_value = FakeResponse(201, {"status": "ok", "id": "alert-ashok"})
+
+    client = AlertaClient(
+        "http://alerta-obs-api:8080/api",
+        "key",
+        max_retries=0,
+        default_tags=["network"],
+        known_locations=["South Delhi", "North Delhi"],
+        session=session,
+    )
+    client.send_alert(
+        {
+            "environment": "Production",
+            "resource": "ASHOK-VIHAR",
+            "event": "Device status",
+            "severity": "critical",
+            "tags": ["network", "North Delhi", "Beijing China"],
+            "attributes": {"location": "North Delhi"},
+        }
+    )
+
+    # Second session.request call must untag stale South Delhi + Beijing China, preserving network + nsa
+    assert session.request.call_count == 2
+    untag_call = session.request.call_args_list[1]
+    assert untag_call.args[0] == "PUT"
+    assert untag_call.args[1].endswith("/alert/alert-ashok/untag")
+    assert untag_call.kwargs["json"] == {"tags": ["South Delhi", "Beijing China"]}
+
+    # Outbound POST /alert tags must be sanitized (no Beijing China)
+    posted = session.post.call_args.kwargs["json"]
+    assert posted["tags"] == ["network", "North Delhi"]
+
+
+def test_alerta_client_clears_stale_location_attr_when_unset() -> None:
+    session = MagicMock(spec=requests.Session)
+    session.headers = {}
+    session.request.side_effect = [
+        FakeResponse(
+            200,
+            {
+                "alerts": [
+                    {
+                        "id": "alert-chhabra",
+                        "environment": "Production",
+                        "resource": "CHHABRA-SWITCH",
+                        "event": "Device status",
+                        "status": "open",
+                        "tags": ["Beijing China", "West Delhi"],
+                        "attributes": {"location": "West Delhi"},
+                    }
+                ]
+            },
+        ),
+        FakeResponse(200, {"status": "ok"}),
+        FakeResponse(200, {"status": "ok"}),
+    ]
+    session.post.return_value = FakeResponse(201, {"status": "ok", "id": "alert-chhabra"})
+
+    client = AlertaClient(
+        "http://alerta-obs-api:8080/api",
+        "key",
+        max_retries=0,
+        session=session,
+    )
+    client.send_alert(
+        {
+            "environment": "Production",
+            "resource": "CHHABRA-SWITCH",
+            "event": "Device status",
+            "severity": "critical",
+            "tags": [],
+            "attributes": {"hostname": "CHHABRA-SWITCH"},
+        }
+    )
+
+    assert session.request.call_count == 3
+    assert session.request.call_args_list[1].args[1].endswith("/alert/alert-chhabra/untag")
+    assert session.request.call_args_list[1].kwargs["json"] == {"tags": ["Beijing China", "West Delhi"]}
+    assert session.request.call_args_list[2].args[1].endswith("/alert/alert-chhabra/attributes")
+    assert session.request.call_args_list[2].kwargs["json"] == {"attributes": {"location": None}}
+
+
+def test_bridge_startup_and_periodic_location_cleanup(tmp_path: Path) -> None:
+    cfg = _make_config(
+        tmp_path,
+        alerta_default_tags=["network"],
+        enable_location_cleanup=True,
+        location_cleanup_interval_seconds=300,
+    )
+    obs, alerta = _make_mock_clients()
+    obs.fetch_devices.return_value = [
+        {"device_id": "1", "hostname": "ASHOK-VIHAR", "status": "1", "location": "North Delhi", "disabled": "0"},
+        {"device_id": "2", "hostname": "CHATARPUR-PAHADI", "status": "1", "location": "South Delhi", "disabled": "0"},
+        {"device_id": "3", "hostname": "CHHABRA-SWITCH", "status": "1", "location": "Beijing China", "disabled": "0"},
+    ]
+    alerta.find_alerts.return_value = [
+        {
+            "id": "a1",
+            "origin": "ASHOK-VIHAR",
+            "resource": "ASHOK-VIHAR",
+            "tags": ["network", "North Delhi", "Beijing China", "nsa"],
+            "attributes": {"deviceId": "1", "location": "North Delhi"},
+        },
+        {
+            "id": "a2",
+            "origin": "CHATARPUR-PAHADI",
+            "resource": "CHATARPUR-PAHADI",
+            "tags": ["Beijing China"],
+            "attributes": {"deviceId": "2", "location": "Beijing China"},
+        },
+        {
+            "id": "a3",
+            "origin": "CHHABRA-SWITCH",
+            "resource": "CHHABRA-SWITCH",
+            "tags": ["West Delhi", "Beijing China"],
+            "attributes": {"deviceId": "3", "location": "West Delhi"},
+        },
+        {
+            "id": "a4",
+            "origin": "OTHER-DEVICE",
+            "resource": "OTHER-DEVICE",
+            "tags": ["Beijing China", "custom-tag"],
+            "attributes": {},
+        },
+    ]
+
+    bridge = ObserviumAlertaBridge(cfg, obs, alerta, StateStore(cfg.state_file))
+    res1 = bridge.run_cycle()
+    assert res1.success is True
+    assert res1.locations_cleaned == 4
+
+    alerta.untag_alert.assert_any_call("a1", ["Beijing China"])
+    alerta.untag_alert.assert_any_call("a2", ["Beijing China"])
+    alerta.tag_alert.assert_any_call("a2", ["South Delhi"])
+    alerta.update_alert_attributes.assert_any_call("a2", {"location": "South Delhi"})
+    alerta.untag_alert.assert_any_call("a3", ["West Delhi", "Beijing China"])
+    alerta.update_alert_attributes.assert_any_call("a3", {"location": None})
+    alerta.untag_alert.assert_any_call("a4", ["Beijing China"])
+
+    # Second cycle immediately after startup should skip periodic cleanup until interval expires
+    alerta.find_alerts.reset_mock()
+    res2 = bridge.run_cycle()
+    assert res2.locations_cleaned == 0
+    assert alerta.find_alerts.call_count == 0
+
+
+
 

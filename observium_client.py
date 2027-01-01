@@ -80,7 +80,19 @@ def _request_with_retry(
     raise ObserviumClientError(f"Request to {method} {url} failed after {max_retries + 1} attempts: {last_error}")
 
 
-UNKNOWN_LOCATION_VALUES = {"", "unknown", "none", "n/a", "na", "null", "unset", "-"}
+UNKNOWN_LOCATION_VALUES = {
+    "",
+    "unknown",
+    "none",
+    "n/a",
+    "na",
+    "null",
+    "unset",
+    "-",
+    "beijing china",
+    "beijing, china",
+    "beijing",
+}
 
 
 def _upper_hostname(raw: Any) -> str:
@@ -91,13 +103,21 @@ def _upper_hostname(raw: Any) -> str:
 
 
 def clean_location(raw: Any) -> str:
-    """Return a trimmed Observium location string, ignoring empty/placeholder values."""
+    """Return a trimmed Observium location string, ignoring empty/placeholder/invalid defaults."""
     if raw is None:
         return ""
-    loc = str(raw).strip()
+    loc = " ".join(str(raw).strip().split())
     if not loc or loc.lower() in UNKNOWN_LOCATION_VALUES:
         return ""
     return loc
+
+
+def is_invalid_location_tag(raw: Any) -> bool:
+    """Return True if a tag matches a known invalid/default Observium location placeholder."""
+    if raw is None:
+        return False
+    norm = " ".join(str(raw).strip().lower().split())
+    return bool(norm) and norm in UNKNOWN_LOCATION_VALUES
 
 
 _ADMIN_DOWN_VALUES = {"down", "shutdown", "admin down", "administratively down", "disabled"}
@@ -852,19 +872,24 @@ class ObserviumClient:
         timeout: float = 15.0,
         max_retries: int = 3,
         backoff_factor: float = 1.0,
+        device_cache_ttl_seconds: float = 300.0,
         session: requests.Session | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
+        monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.verify_ssl = verify_ssl
         self.timeout = timeout
         self.max_retries = max_retries
         self.backoff_factor = backoff_factor
+        self.device_cache_ttl_seconds = max(0.0, float(device_cache_ttl_seconds))
         self.sleep_fn = sleep_fn
+        self._monotonic_fn = monotonic_fn
         self._use_html_devices = False
         self._use_html_ports = False
         self._device_cache: dict[str, dict[str, Any]] = {}
         self._device_by_hostname: dict[str, dict[str, Any]] = {}
+        self._device_cache_updated_at: float | None = None
         self._sensor_cache: dict[str, dict[str, Any]] = {}
         self.session = session or requests.Session()
         self.session.auth = (username, password)
@@ -934,6 +959,23 @@ class ObserviumClient:
             )
         return devices
 
+    def is_device_cache_stale(self) -> bool:
+        """Return True if the device metadata/location cache is empty or past its TTL."""
+        if not self._device_cache or self._device_cache_updated_at is None:
+            return True
+        if self.device_cache_ttl_seconds <= 0:
+            return True
+        return (self._monotonic_fn() - self._device_cache_updated_at) >= self.device_cache_ttl_seconds
+
+    def get_known_locations(self) -> set[str]:
+        """Return all valid sanitized location names currently present in the device cache."""
+        locations: set[str] = set()
+        for dev in self._device_cache.values():
+            loc = clean_location(dev.get("location"))
+            if loc:
+                locations.add(loc)
+        return locations
+
     def get_cached_device(self, device_id: str | int) -> dict[str, Any] | None:
         return self._device_cache.get(str(device_id))
 
@@ -948,7 +990,13 @@ class ObserviumClient:
         *,
         device_id: str | int | None = None,
         hostname: str | None = None,
+        refresh_if_stale: bool = False,
     ) -> str:
+        if refresh_if_stale and self.is_device_cache_stale():
+            try:
+                self.fetch_devices()
+            except ObserviumClientError as exc:
+                logger.warning("Failed refreshing stale Observium device cache: %s", exc)
         device: dict[str, Any] | None = None
         if device_id not in (None, ""):
             device = self.get_cached_device(device_id)  # type: ignore[arg-type]
@@ -959,6 +1007,9 @@ class ObserviumClient:
         return clean_location(device.get("location"))
 
     def _update_device_cache(self, devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for d in devices:
+            if "location" in d:
+                d["location"] = clean_location(d.get("location"))
         self._device_cache = {
             str(d["device_id"]): d for d in devices if d.get("device_id") not in (None, "")
         }
@@ -969,6 +1020,7 @@ class ObserviumClient:
                 if name:
                     by_host[name] = d
         self._device_by_hostname = by_host
+        self._device_cache_updated_at = self._monotonic_fn()
         return devices
 
     def fetch_devices(self) -> list[dict[str, Any]]:
@@ -1206,7 +1258,11 @@ class ObserviumDBReader:
         try:
             with conn.cursor() as cursor:
                 cursor.execute(query)
-                return list(cursor.fetchall())
+                rows = list(cursor.fetchall())
+                for row in rows:
+                    if isinstance(row, dict) and "location" in row:
+                        row["location"] = clean_location(row.get("location"))
+                return rows
         finally:
             conn.close()
 
@@ -1234,6 +1290,10 @@ class ObserviumDBReader:
         try:
             with conn.cursor() as cursor:
                 cursor.execute(query, (int(lookback_minutes),))
-                return list(cursor.fetchall())
+                rows = list(cursor.fetchall())
+                for row in rows:
+                    if isinstance(row, dict) and "location" in row:
+                        row["location"] = clean_location(row.get("location"))
+                return rows
         finally:
             conn.close()

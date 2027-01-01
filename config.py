@@ -104,6 +104,9 @@ class Config:
 
     # Polling & monitoring scope
     poll_interval_seconds: int = 30
+    device_location_cache_ttl_seconds: int = 300
+    enable_location_cleanup: bool = True
+    location_cleanup_interval_seconds: int = 300
     enable_poller: bool = True
     skip_disabled_devices: bool = True
     skip_ignored_devices: bool = False
@@ -268,6 +271,13 @@ class Config:
             alerta_default_tags=_parse_csv(source.get("ALERTA_DEFAULT_TAGS"), []),
             alerta_alert_timeout=alerta_alert_timeout,
             poll_interval_seconds=_parse_int(source.get("POLL_INTERVAL_SECONDS"), 30, minimum=1),
+            device_location_cache_ttl_seconds=_parse_int(
+                source.get("DEVICE_LOCATION_CACHE_TTL_SECONDS"), 300, minimum=0
+            ),
+            enable_location_cleanup=_parse_bool(source.get("ENABLE_LOCATION_CLEANUP"), True),
+            location_cleanup_interval_seconds=_parse_int(
+                source.get("LOCATION_CLEANUP_INTERVAL_SECONDS"), 300, minimum=0
+            ),
             enable_poller=_parse_bool(source.get("ENABLE_POLLER"), True),
             skip_disabled_devices=_parse_bool(source.get("SKIP_DISABLED_DEVICES"), True),
             skip_ignored_devices=_parse_bool(source.get("SKIP_IGNORED_DEVICES"), False),

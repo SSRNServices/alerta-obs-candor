@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from alerta_client import AlertaClient, AlertaClientError
+from alerta_client import AlertaClient, AlertaClientError, compute_location_tag_changes
 from config import Config
 from observium_client import (
     ObserviumAPIUnsupportedError,
@@ -15,6 +16,7 @@ from observium_client import (
     ObserviumDBReader,
     clean_location,
     compute_breach_direction,
+    is_invalid_location_tag,
     parse_sensor_limits,
     parse_uptime_seconds,
 )
@@ -286,7 +288,7 @@ def _build_device_alert_payload(
     ip_address = _clean_str(device.get("ip") or device.get("ip_address") or device.get("ipv4"))
     status_type = _clean_str(device.get("status_type")) or "snmp"
     hardware = _clean_str(device.get("hardware"))
-    location = _clean_str(device.get("location"))
+    location = clean_location(device.get("location"))
     uptime_str = _format_uptime(device.get("uptime"))
     last_polled = _clean_str(device.get("last_polled")) or _clean_str(device.get("last_poll"))
 
@@ -343,7 +345,7 @@ def _build_reboot_alert_payload(
 ) -> dict[str, Any]:
     device_id = _clean_str(device.get("device_id"))
     hostname = _upper_name(device.get("hostname")) or f"DEVICE-{device_id}"
-    location = _clean_str(device.get("location"))
+    location = clean_location(device.get("location"))
     new_uptime = _format_uptime(current_uptime) or current_uptime
     old_uptime = _format_uptime(previous_uptime) or previous_uptime
 
@@ -422,7 +424,7 @@ def _build_port_alert_payload(
     if_name = _port_display_name(port)
     if_alias = _clean_str(port.get("ifAlias"))
     if_speed = _clean_str(port.get("ifSpeed"))
-    location = _clean_str(device.get("location"))
+    location = clean_location(device.get("location"))
 
     text, value = format_port_description_and_value(if_alias, if_speed, is_up=is_up)
     if text_override:
@@ -509,7 +511,7 @@ def _build_utilization_alert_payload(
     out_rate = _clean_str(port.get("out_rate")) or "0bps"
     in_pct = float(port.get("in_util_pct") or 0.0)
     out_pct = float(port.get("out_util_pct") or 0.0)
-    location = _clean_str(device.get("location"))
+    location = clean_location(device.get("location"))
 
     in_pct_str = f"{in_pct:.0f}" if in_pct.is_integer() else f"{in_pct:.1f}"
     out_pct_str = f"{out_pct:.0f}" if out_pct.is_integer() else f"{out_pct:.1f}"
@@ -570,7 +572,7 @@ def _build_health_pct_alert_payload(
 ) -> dict[str, Any]:
     device_id = _clean_str(device.get("device_id"))
     hostname = _upper_name(device.get("hostname")) or f"DEVICE-{device_id}"
-    location = _clean_str(device.get("location"))
+    location = clean_location(device.get("location"))
     pct_str = f"{usage_pct:.0f}%" if usage_pct.is_integer() else f"{usage_pct:.1f}%"
     safe_descr = descr or entity_id
 
@@ -653,7 +655,7 @@ def _build_sensor_alert_payload(
 ) -> dict[str, Any]:
     device_id = _clean_str(device.get("device_id") or sensor.get("device_id"))
     hostname = _upper_name(device.get("hostname")) or _upper_name(sensor.get("hostname")) or f"DEVICE-{device_id}"
-    location = _clean_str(device.get("location"))
+    location = clean_location(device.get("location"))
     sensor_id = _clean_str(sensor.get("sensor_id"))
     sensor_class = _clean_str(sensor.get("sensor_class")) or "sensor"
     descr = _clean_str(sensor.get("descr")) or f"sensor-{sensor_id}"
@@ -969,6 +971,7 @@ class SyncCycleResult:
     eventlog_checked: int = 0
     alerts_sent: int = 0
     recoveries_sent: int = 0
+    locations_cleaned: int = 0
     heartbeat_sent: bool = False
     errors: list[str] = field(default_factory=list)
     timestamp: str = field(default_factory=utc_now_iso)
@@ -991,6 +994,8 @@ class ObserviumAlertaBridge:
         self.state_store = state_store
         self.db_reader = db_reader
         self._alerts_api_unsupported_logged = False
+        self._location_cleanup_done_on_startup = False
+        self._last_location_cleanup_at: float | None = None
 
     def run_cycle(self) -> SyncCycleResult:
         now = utc_now_iso()
@@ -1010,6 +1015,28 @@ class ObserviumAlertaBridge:
         devices_by_id: dict[str, dict[str, Any]] = {}
         up_devices_by_id: dict[str, dict[str, Any]] = {}
         device_state: dict[str, Any] = state.setdefault("devices", {})
+
+        # Collect all known valid locations (from previous state + current Observium devices)
+        known_locations: set[str] = set()
+        for prev_loc in state.get("known_locations", []) if isinstance(state.get("known_locations"), list) else []:
+            cleaned_prev = clean_location(prev_loc)
+            if cleaned_prev:
+                known_locations.add(cleaned_prev)
+        for prev_dev in device_state.values():
+            if isinstance(prev_dev, dict):
+                cleaned_prev = clean_location(prev_dev.get("location"))
+                if cleaned_prev:
+                    known_locations.add(cleaned_prev)
+        for device in devices:
+            if "location" in device:
+                device["location"] = clean_location(device.get("location"))
+            cleaned_cur = clean_location(device.get("location"))
+            if cleaned_cur:
+                known_locations.add(cleaned_cur)
+
+        state["known_locations"] = sorted(known_locations)
+        self.alerta.known_locations = known_locations
+        self.alerta.default_tags = list(self.config.alerta_default_tags)
 
         for device in devices:
             device_id = _clean_str(device.get("device_id"))
@@ -1150,6 +1177,13 @@ class ObserviumAlertaBridge:
         if self.config.monitor_eventlog:
             self._sync_eventlog(devices_by_id, state, now, is_bootstrap, result)
 
+        # Startup + periodic cleanup sync: strip 'Beijing China' and stale/mismatched location tags
+        if self._should_run_location_cleanup():
+            result.locations_cleaned = self.sync_alert_locations(
+                devices_by_id,
+                known_locations=known_locations,
+            )
+
         if not result.errors or result.devices_checked > 0:
             state["initialized"] = True
 
@@ -1181,6 +1215,130 @@ class ObserviumAlertaBridge:
 
         self.state_store.save(state)
         return result
+
+    def _should_run_location_cleanup(self) -> bool:
+        if not self.config.enable_location_cleanup:
+            return False
+        if not self._location_cleanup_done_on_startup:
+            return True
+        interval = self.config.location_cleanup_interval_seconds
+        if interval <= 0:
+            return False
+        if self._last_location_cleanup_at is None:
+            return True
+        return (time.monotonic() - self._last_location_cleanup_at) >= interval
+
+    def sync_alert_locations(
+        self,
+        devices_by_id: dict[str, dict[str, Any]],
+        *,
+        known_locations: set[str] | None = None,
+    ) -> int:
+        """Scan open/ack alerts in Alerta and ensure each has at most 1 current Observium location tag."""
+        self._location_cleanup_done_on_startup = True
+        self._last_location_cleanup_at = time.monotonic()
+
+        all_known: set[str] = set(known_locations or set())
+        for dev in devices_by_id.values():
+            loc = clean_location(dev.get("location"))
+            if loc:
+                all_known.add(loc)
+
+        devices_by_hostname = _index_devices_by_hostname(devices_by_id)
+        cleaned_count = 0
+        page_size = 500
+        seen_ids: set[str] = set()
+
+        for page in range(1, 21):
+            params: list[tuple[str, str]] = [
+                ("status", "open"),
+                ("status", "ack"),
+                ("page", str(page)),
+                ("page-size", str(page_size)),
+            ]
+            try:
+                batch = self.alerta.find_alerts(params=params)
+            except Exception as exc:
+                logger.warning("Location cleanup sync failed reading Alerta alerts (page %d): %s", page, exc)
+                break
+
+            if not isinstance(batch, list) or not batch:
+                break
+
+            for alert in batch:
+                if not isinstance(alert, dict):
+                    continue
+                alert_id = _clean_str(alert.get("id"))
+                if not alert_id or alert_id in seen_ids:
+                    continue
+                seen_ids.add(alert_id)
+
+                attrs = alert.get("attributes") if isinstance(alert.get("attributes"), dict) else {}
+                device_id = _clean_str(attrs.get("deviceId"))
+                origin = _clean_str(alert.get("origin"))
+                resource = _clean_str(alert.get("resource"))
+                resource_host = resource.split(":", 1)[0].strip() if resource else ""
+                attr_host = _clean_str(attrs.get("hostname"))
+
+                device = (
+                    _lookup_device(devices_by_id, devices_by_hostname, device_id, attr_host or origin)
+                    or _lookup_device(devices_by_id, devices_by_hostname, "", resource_host)
+                )
+                match_device = device is not None
+                target_location = clean_location(device.get("location")) if device is not None else ""
+
+                tags_to_remove, tags_to_add, attr_updates = compute_location_tag_changes(
+                    alert,
+                    target_location,
+                    known_locations=all_known,
+                    default_tags=self.config.alerta_default_tags,
+                    match_device=match_device,
+                )
+
+                customer_raw = _clean_str(alert.get("customer"))
+                if customer_raw and is_invalid_location_tag(customer_raw):
+                    logger.warning(
+                        "Alert %s (%s) has invalid customer=%r; Alerta API does not expose PUT /alert/<id>/customer to clear it.",
+                        alert_id,
+                        resource or origin,
+                        customer_raw,
+                    )
+
+                changed = False
+                if tags_to_remove:
+                    try:
+                        self.alerta.untag_alert(alert_id, tags_to_remove)
+                        changed = True
+                    except Exception as exc:
+                        logger.warning("Cleanup failed untagging %s from alert %s: %s", tags_to_remove, alert_id, exc)
+                if tags_to_add:
+                    try:
+                        self.alerta.tag_alert(alert_id, tags_to_add)
+                        changed = True
+                    except Exception as exc:
+                        logger.warning("Cleanup failed tagging %s onto alert %s: %s", tags_to_add, alert_id, exc)
+                if attr_updates:
+                    try:
+                        self.alerta.update_alert_attributes(alert_id, attr_updates)
+                        changed = True
+                    except Exception as exc:
+                        logger.warning("Cleanup failed updating attributes %s on alert %s: %s", attr_updates, alert_id, exc)
+
+                if changed:
+                    cleaned_count += 1
+                    logger.info(
+                        "Synced location on alert %s (%s): removed=%s added=%s attrs=%s",
+                        alert_id,
+                        resource or origin,
+                        tags_to_remove,
+                        tags_to_add,
+                        attr_updates,
+                    )
+
+            if len(batch) < page_size:
+                break
+
+        return cleaned_count
 
     def _sync_ports_and_utilization(
         self,

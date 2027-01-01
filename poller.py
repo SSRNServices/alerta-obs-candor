@@ -25,6 +25,7 @@ def build_bridge(config: Config) -> ObserviumAlertaBridge:
         timeout=config.http_timeout_seconds,
         max_retries=config.http_max_retries,
         backoff_factor=config.http_backoff_factor,
+        device_cache_ttl_seconds=config.device_location_cache_ttl_seconds,
     )
     alerta = AlertaClient(
         api_url=config.alerta_api_url,
@@ -33,6 +34,7 @@ def build_bridge(config: Config) -> ObserviumAlertaBridge:
         max_retries=config.http_max_retries,
         backoff_factor=config.http_backoff_factor,
         preserve_incident_attributes=config.preserve_incident_attributes,
+        default_tags=config.alerta_default_tags,
     )
     state_store = StateStore(config.state_file)
     db_reader: ObserviumDBReader | None = None
@@ -87,13 +89,14 @@ class PollerRunner:
             try:
                 res = self.run_once()
                 logger.info(
-                    "Poll cycle complete: ok=%s bootstrap=%s devices=%d down=%d alerts=%d recoveries=%d heartbeat=%s errors=%d",
+                    "Poll cycle complete: ok=%s bootstrap=%s devices=%d down=%d alerts=%d recoveries=%d locations_cleaned=%d heartbeat=%s errors=%d",
                     res.success,
                     res.is_bootstrap,
                     res.devices_checked,
                     res.devices_down,
                     res.alerts_sent,
                     res.recoveries_sent,
+                    res.locations_cleaned,
                     res.heartbeat_sent,
                     len(res.errors),
                 )

@@ -2,16 +2,92 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 from urllib.parse import quote
 
 import requests
+
+from observium_client import clean_location, is_invalid_location_tag
 
 logger = logging.getLogger(__name__)
 
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 PRESERVED_INCIDENT_ATTRIBUTES = ("incident", "incidentTitle", "incidentOwner", "incidentExternalId")
 _ACTIVE_ALERT_STATUSES = ("open", "ack", "shelved", "assign")
+DEFAULT_KNOWN_LOCATION_NAMES = frozenset(
+    {
+        "south delhi",
+        "west delhi",
+        "north delhi",
+        "east delhi",
+        "delhi ncr",
+    }
+)
+
+
+def compute_location_tag_changes(
+    existing_alert: dict[str, Any],
+    target_location: str,
+    *,
+    known_locations: Iterable[str] | None = None,
+    default_tags: Iterable[str] | None = None,
+    match_device: bool = True,
+) -> tuple[list[str], list[str], dict[str, Any]]:
+    """Return (tags_to_remove, tags_to_add, attr_updates) to enforce at most 1 current location tag."""
+    target = clean_location(target_location)
+    target_norm = target.lower()
+
+    existing_tags_raw = existing_alert.get("tags")
+    existing_tags = [str(t).strip() for t in existing_tags_raw if str(t).strip()] if isinstance(existing_tags_raw, list) else []
+    existing_attrs = existing_alert.get("attributes") if isinstance(existing_alert.get("attributes"), dict) else {}
+    existing_attr_loc_raw = str(existing_attrs.get("location") or "").strip()
+
+    protected_lower = {
+        " ".join(str(t).strip().lower().split())
+        for t in (default_tags or [])
+        if str(t).strip()
+    }
+    known_lower: set[str] = set(DEFAULT_KNOWN_LOCATION_NAMES)
+    for loc in known_locations or []:
+        cleaned = clean_location(loc)
+        if cleaned:
+            known_lower.add(cleaned.lower())
+    if existing_attr_loc_raw:
+        known_lower.add(" ".join(existing_attr_loc_raw.lower().split()))
+
+    tags_to_remove: list[str] = []
+    seen_remove: set[str] = set()
+    has_target_tag = False
+
+    for tag in existing_tags:
+        tag_norm = " ".join(tag.lower().split())
+        if target_norm and tag_norm == target_norm:
+            has_target_tag = True
+            continue
+        if is_invalid_location_tag(tag):
+            if tag not in seen_remove:
+                tags_to_remove.append(tag)
+                seen_remove.add(tag)
+            continue
+        if match_device and tag_norm not in protected_lower and tag_norm in known_lower:
+            if tag not in seen_remove:
+                tags_to_remove.append(tag)
+                seen_remove.add(tag)
+
+    tags_to_add: list[str] = []
+    if match_device and target and not has_target_tag:
+        tags_to_add.append(target)
+
+    attr_updates: dict[str, Any] = {}
+    if match_device:
+        if target and existing_attr_loc_raw != target:
+            attr_updates["location"] = target
+        elif not target and existing_attr_loc_raw:
+            attr_updates["location"] = None
+    elif existing_attr_loc_raw and is_invalid_location_tag(existing_attr_loc_raw):
+        attr_updates["location"] = None
+
+    return tags_to_remove, tags_to_add, attr_updates
 
 
 class AlertaClientError(RuntimeError):
@@ -30,6 +106,8 @@ class AlertaClient:
         max_retries: int = 3,
         backoff_factor: float = 1.0,
         preserve_incident_attributes: bool = True,
+        default_tags: Iterable[str] | None = None,
+        known_locations: Iterable[str] | None = None,
         session: requests.Session | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -39,6 +117,12 @@ class AlertaClient:
         self.max_retries = max_retries
         self.backoff_factor = backoff_factor
         self.preserve_incident_attributes = preserve_incident_attributes
+        self.default_tags: list[str] = [str(t).strip() for t in (default_tags or []) if str(t).strip()]
+        self.known_locations: set[str] = {
+            cleaned
+            for loc in (known_locations or [])
+            if (cleaned := clean_location(loc))
+        }
         self.sleep_fn = sleep_fn
         self.session = session or requests.Session()
         self.session.headers.setdefault("Content-Type", "application/json")
@@ -134,23 +218,17 @@ class AlertaClient:
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", path, json_body=payload)
 
-    def _merge_existing_incident_attributes(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _merge_existing_incident_attributes(
+        self,
+        payload: dict[str, Any],
+        existing: dict[str, Any] | None,
+    ) -> dict[str, Any]:
         """Preserve existing attributes.incident* on duplicate/repeat/recovery updates."""
-        if not self.preserve_incident_attributes:
-            return payload
-
-        env = str(payload.get("environment") or "").strip()
-        resource = str(payload.get("resource") or "").strip()
-        event = str(payload.get("event") or "").strip()
-        if not env or not resource or not event:
+        if not self.preserve_incident_attributes or not existing:
             return payload
 
         incoming_attrs = payload.get("attributes")
         if isinstance(incoming_attrs, dict) and str(incoming_attrs.get("incident") or "").strip():
-            return payload
-
-        existing = self.find_active_alert_by_key(env, resource, event)
-        if not existing:
             return payload
 
         existing_attrs = existing.get("attributes")
@@ -177,11 +255,61 @@ class AlertaClient:
         logger.debug(
             "Preserving incident %s on alert update for %s / %s / %s",
             incident_id,
-            env,
-            resource,
-            event,
+            payload.get("environment"),
+            payload.get("resource"),
+            payload.get("event"),
         )
         return merged_payload
+
+    def _sanitize_payload_tags(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Strip any invalid/placeholder location tags (e.g. 'Beijing China') before sending."""
+        raw_tags = payload.get("tags")
+        if not isinstance(raw_tags, list):
+            return payload
+        cleaned = [str(t).strip() for t in raw_tags if str(t).strip() and not is_invalid_location_tag(t)]
+        if len(cleaned) == len(raw_tags):
+            return payload
+        updated = dict(payload)
+        updated["tags"] = cleaned
+        return updated
+
+    def _sync_existing_location_before_send(
+        self,
+        existing: dict[str, Any] | None,
+        payload: dict[str, Any],
+    ) -> None:
+        """Remove stale/invalid location tags and clear stale attributes.location before Alerta merges tags."""
+        if not existing:
+            return
+        alert_id = str(existing.get("id") or "").strip()
+        if not alert_id:
+            return
+        incoming_attrs = payload.get("attributes") if isinstance(payload.get("attributes"), dict) else {}
+        target_location = clean_location(incoming_attrs.get("location"))
+        tags_to_remove, _tags_to_add, attr_updates = compute_location_tag_changes(
+            existing,
+            target_location,
+            known_locations=self.known_locations,
+            default_tags=self.default_tags,
+            match_device=True,
+        )
+        if tags_to_remove:
+            try:
+                self.untag_alert(alert_id, tags_to_remove)
+                logger.info(
+                    "Removed stale location tag(s) %s from alert %s (%s/%s)",
+                    tags_to_remove,
+                    alert_id,
+                    payload.get("resource"),
+                    payload.get("event"),
+                )
+            except Exception as exc:
+                logger.warning("Failed removing stale tags %s from alert %s: %s", tags_to_remove, alert_id, exc)
+        if "location" in attr_updates and attr_updates["location"] is None:
+            try:
+                self.update_alert_attributes(alert_id, {"location": None})
+            except Exception as exc:
+                logger.warning("Failed clearing stale location attribute on alert %s: %s", alert_id, exc)
 
     def find_active_alert_by_key(
         self,
@@ -224,7 +352,15 @@ class AlertaClient:
         return alerts[0] if isinstance(alerts[0], dict) else None
 
     def send_alert(self, payload: dict[str, Any]) -> dict[str, Any]:
-        outbound = self._merge_existing_incident_attributes(payload)
+        outbound = self._sanitize_payload_tags(payload)
+        env = str(outbound.get("environment") or "").strip()
+        resource = str(outbound.get("resource") or "").strip()
+        event = str(outbound.get("event") or "").strip()
+        existing: dict[str, Any] | None = None
+        if env and resource and event:
+            existing = self.find_active_alert_by_key(env, resource, event)
+        outbound = self._merge_existing_incident_attributes(outbound, existing)
+        self._sync_existing_location_before_send(existing, outbound)
         return self._post("/alert", outbound)
 
     def send_heartbeat(
@@ -291,6 +427,24 @@ class AlertaClient:
         return self._request(
             "PUT",
             f"/alert/{encoded}/tag",
+            json_body={"tags": cleaned},
+            auth_header=auth_header,
+        )
+
+    def untag_alert(
+        self,
+        alert_id: str,
+        tags: list[str],
+        *,
+        auth_header: str | None = None,
+    ) -> dict[str, Any]:
+        cleaned = [str(t).strip() for t in tags if str(t).strip()]
+        if not cleaned:
+            return {"status": "ok"}
+        encoded = quote(alert_id, safe="")
+        return self._request(
+            "PUT",
+            f"/alert/{encoded}/untag",
             json_body={"tags": cleaned},
             auth_header=auth_header,
         )

@@ -59,6 +59,7 @@ def create_app(
         max_retries=cfg.http_max_retries,
         backoff_factor=cfg.http_backoff_factor,
         preserve_incident_attributes=cfg.preserve_incident_attributes,
+        default_tags=cfg.alerta_default_tags,
     )
     repo = incident_repo
     if repo is None and cfg.incidents_database_url:
@@ -208,6 +209,7 @@ def create_app(
             "eventlog_checked": result.eventlog_checked,
             "alerts_sent": result.alerts_sent,
             "recoveries_sent": result.recoveries_sent,
+            "locations_cleaned": result.locations_cleaned,
             "heartbeat_sent": result.heartbeat_sent,
             "errors": result.errors,
             "timestamp": result.timestamp,
