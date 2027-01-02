@@ -356,3 +356,41 @@ CREATE UNIQUE INDEX IF NOT EXISTS env_res_evt_cust_key ON alerts USING btree (en
 
 
 CREATE UNIQUE INDEX IF NOT EXISTS org_cust_key ON heartbeats USING btree (origin, (COALESCE(customer, ''::text)));
+
+-- One-time idempotent migration: rename legacy service 'Observium' -> 'OBS'
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'alerts'
+          AND column_name = 'service'
+    ) THEN
+        UPDATE alerts
+           SET service = ARRAY['OBS']
+         WHERE 'Observium' = ANY(service)
+           AND array_length(service, 1) = 1;
+
+        UPDATE alerts
+           SET service = ARRAY(
+               SELECT DISTINCT CASE WHEN s = 'Observium' THEN 'OBS' ELSE s END
+               FROM unnest(service) AS s
+           )
+         WHERE 'Observium' = ANY(service)
+           AND array_length(service, 1) > 1;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'blackouts'
+          AND column_name = 'service'
+    ) THEN
+        UPDATE blackouts
+           SET service = ARRAY(
+               SELECT DISTINCT CASE WHEN s = 'Observium' THEN 'OBS' ELSE s END
+               FROM unnest(service) AS s
+           )
+         WHERE 'Observium' = ANY(service);
+    END IF;
+END$$;

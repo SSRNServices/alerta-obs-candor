@@ -44,7 +44,7 @@ def _make_config(tmp_path: Path, **overrides: Any) -> Config:
         "alerta_api_url": "https://alerta.ssrnservices.in/api",
         "alerta_api_key": "test-api-key",
         "alerta_environment": "Production",
-        "alerta_service": ["Observium"],
+        "alerta_service": ["OBS"],
         "poll_interval_seconds": 30,
         "state_file": str(tmp_path / "state.json"),
         "heartbeat_origin": "obs-alerta-bridge",
@@ -241,7 +241,7 @@ def test_initial_bootstrap_alerts_only_down_device(tmp_path: Path) -> None:
     assert alerta.send_alert.call_count == 1
     payload = alerta.send_alert.call_args[0][0]
     assert payload["environment"] == "Production"
-    assert payload["service"] == ["Observium"]
+    assert payload["service"] == ["OBS"]
     assert payload["origin"] == "GHITORNI-DLF"
     assert payload["resource"] == "GHITORNI-DLF"
     assert payload["event"] == "Device status"
@@ -725,6 +725,11 @@ def test_config_from_env_validation() -> None:
 
     with pytest.raises(ValueError, match="PORT_INCLUDE_REGEX"):
         Config.from_env({"PORT_INCLUDE_REGEX": "[invalid("}, load_dotenv=False)
+
+
+def test_default_alerta_service_is_obs() -> None:
+    assert Config().alerta_service == ["OBS"]
+    assert Config.from_env({}, load_dotenv=False).alerta_service == ["OBS"]
 
 
 def test_parse_devices_html_and_ce_fallback() -> None:
@@ -1468,7 +1473,7 @@ def test_alertad_conf_rejects_heartbeat_ok_allows_fail_and_devices(monkeypatch: 
     hb_ok = types.SimpleNamespace(event="HeartbeatOK", resource="obs-alerta-bridge", service=["Alerta"])
     hb_other = types.SimpleNamespace(event="HeartbeatInfo", resource="obs-alerta-bridge", service=["Alerta"])
     hb_fail = types.SimpleNamespace(event="HeartbeatFail", resource="obs-alerta-bridge", service=["Alerta"])
-    dev_alert = types.SimpleNamespace(event="Device status", resource="GHITORNI-DLF", service=["Observium"])
+    dev_alert = types.SimpleNamespace(event="Device status", resource="GHITORNI-DLF", service=["OBS"])
 
     with pytest.raises(FakeRejectException, match="HeartbeatOK"):
         policy.pre_receive(hb_ok)

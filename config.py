@@ -98,7 +98,7 @@ class Config:
     alerta_api_url: str = "http://alerta-obs-api:8080/api"
     alerta_api_key: str = ""
     alerta_environment: str = "Production"
-    alerta_service: list[str] = field(default_factory=lambda: ["Observium"])
+    alerta_service: list[str] = field(default_factory=lambda: ["OBS"])
     alerta_default_tags: list[str] = field(default_factory=list)
     alerta_alert_timeout: int | None = None
 
@@ -267,7 +267,7 @@ class Config:
             alerta_api_url=source.get("ALERTA_API_URL", "http://alerta-obs-api:8080/api").strip().rstrip("/"),
             alerta_api_key=source.get("ALERTA_API_KEY", "").strip(),
             alerta_environment=source.get("ALERTA_ENVIRONMENT", "Production").strip(),
-            alerta_service=_parse_csv(source.get("ALERTA_SERVICE"), ["Observium"]),
+            alerta_service=_parse_csv(source.get("ALERTA_SERVICE"), ["OBS"]),
             alerta_default_tags=_parse_csv(source.get("ALERTA_DEFAULT_TAGS"), []),
             alerta_alert_timeout=alerta_alert_timeout,
             poll_interval_seconds=_parse_int(source.get("POLL_INTERVAL_SECONDS"), 30, minimum=1),
